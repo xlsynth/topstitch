@@ -104,15 +104,9 @@ impl ModDef {
 
         let primitive = {
             let def = moddef.core.read();
-            def.primitive.as_ref().map(|kind| {
-                let pin = match kind {
-                    crate::Primitive::ReduceAnd
-                    | crate::Primitive::ReduceOr
-                    | crate::Primitive::ReduceXor => "a",
-                    _ => kind.output(),
-                };
-                (kind.clone(), def.ports[pin].io.width())
-            })
+            def.primitive
+                .as_ref()
+                .map(|kind| (kind.clone(), def.ports[kind.data_width_pin()].io.width()))
         };
         let (name, moddef) = loop {
             let (implementation, epoch) = match &primitive {

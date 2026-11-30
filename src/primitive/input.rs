@@ -5,6 +5,7 @@ use num_bigint::{BigInt, BigUint};
 use crate::{ConvertibleToPortSlice, PortSlice, Tieoff};
 
 /// A primitive data input. Integers take their hardware width from a signal or `bits()`.
+/// A bare shift count or exponent gets the smallest unsigned width that holds it (at least one bit).
 /// For a mixed mux table, convert entries into a common `[LogicInput; N]` with `.into()`.
 /// An integer on the left of an operator may need a Rust type suffix for method chaining.
 ///

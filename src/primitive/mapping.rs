@@ -16,7 +16,7 @@ use crate::{ConvertibleToPortSlice, IO, ModDef, PortSlice, Primitive, ResetKind}
 /// Policy for logic created directly in this definition. Child definitions choose independently.
 #[derive(Clone, Default)]
 pub enum PrimitivePolicy {
-    /// Keep bitwise operations, mux data, and registers word-wide.
+    /// Emit native RTL for arithmetic, bitwise operations, muxes, and registers.
     #[default]
     Allow,
     /// Build a structural implementation using this library. Missing rules are errors.
@@ -295,12 +295,13 @@ impl<F, K: Eq + Hash + Clone> SequentialRule<F, K> {
 #[derive(Clone, Default)]
 struct Rules {
     gates: HashMap<Gate, Binding>,
+    arithmetic: HashMap<(Primitive, usize), Binding>,
     wide_flops: HashMap<FlopFlavor, SequentialRule<Arc<WidthFactory>, usize>>,
     resettable_banks: HashMap<FlopFlavor<()>, SequentialRule<Arc<ResetFactory>, (usize, BigUint)>>,
     delays: HashMap<FlopFlavor, SequentialRule<Arc<DelayFactory>, (usize, usize)>>,
 }
 
-/// A library of scalar gates, register banks, and whole-delay implementations.
+/// A library of scalar gates, word-wide arithmetic cells, register banks, and delays.
 /// Finish defining the ports of generated cells before binding them. All occurrences
 /// share the supplied definition, including cells returned by a factory.
 #[derive(Clone, Default)]
@@ -337,6 +338,64 @@ impl GateMap {
             pins.out,
         )
     }
+    /// Maps an arithmetic, comparison, shift or power operation to one whole-word cell.
+    /// Input pins are in operand order. The first input determines the data width.
+    /// Shift counts and exponents match the width in `op`, and comparisons have a one-bit result.
+    /// Register each supported width separately. Additional output pins are left unused.
+    pub fn arithmetic<'a>(
+        &mut self,
+        op: Primitive,
+        cell: ModDef,
+        inputs: impl AsRef<[&'a str]>,
+        out: &str,
+    ) -> Result<(), String> {
+        if !op.is_arithmetic() {
+            return Err(format!("{op:?} is not an arithmetic operation"));
+        }
+        if matches!(
+            op,
+            Primitive::Shl { amount_width: 0 }
+                | Primitive::Shr { amount_width: 0 }
+                | Primitive::AShr { amount_width: 0 }
+                | Primitive::Pow { exponent_width: 0 }
+        ) {
+            return Err("shift count and exponent widths must be positive".into());
+        }
+
+        let inputs = inputs.as_ref();
+        let first = inputs
+            .first()
+            .ok_or("an arithmetic cell needs a data input")?;
+        let width = {
+            let core = cell.core.read();
+            match core.ports.get(*first).map(|decl| &decl.io) {
+                Some(IO::Input(width)) if *width > 0 => *width,
+                _ => return Err(format!("{}.{} must be a nonempty input", core.name, first)),
+            }
+        };
+        let ports = op.ports(width);
+        let (result, operands) = ports.split_last().unwrap();
+        if operands.len() != inputs.len() {
+            return Err(format!("{op:?} needs {} input pins", operands.len()));
+        }
+        let pins: Vec<_> = inputs
+            .iter()
+            .zip(operands)
+            .map(|(name, (_, io))| (*name, io.width()))
+            .collect();
+        let binding = Binding::new(cell, &pins, out, result.1.width(), true)?;
+        match Arc::make_mut(&mut self.0).arithmetic.entry((op, width)) {
+            Entry::Vacant(entry) => {
+                entry.insert(binding);
+                Ok(())
+            }
+            Entry::Occupied(entry) => Err(format!(
+                "duplicate mapping for {:?} width {width}",
+                entry.key().0
+            )),
+        }
+    }
+
     /// Registers a scalar sequential implementation. Each bit must match its reset value.
     pub fn flop(
         &mut self,
@@ -668,7 +727,23 @@ impl GateMap {
                     }
                 }
             }
-            Concat { .. } => unreachable!("wiring is independent of gate libraries"),
+            Concat { .. } | ZeroExtend { .. } | SignExtend { .. } => {
+                unreachable!("wiring is independent of gate libraries")
+            }
+            _ => {
+                let binding = self
+                    .0
+                    .arithmetic
+                    .get(&(op.clone(), width))
+                    .ok_or_else(|| format!("missing mapping for {op:?} width {width}"))?;
+                let inputs: Vec<_> = def
+                    .get_ports(None)
+                    .into_iter()
+                    .filter(|port| matches!(port.io(), IO::Input(_)))
+                    .map(|port| port.to_port_slice())
+                    .collect();
+                output.connect(&binding.instantiate(def, "alu", &inputs));
+            }
         }
         Ok(())
     }
@@ -678,7 +753,7 @@ impl ModDef {
     /// Sets this definition's policy before its first logic instance. Wiring never locks the policy.
     pub fn set_primitive_policy(&self, policy: PrimitivePolicy) -> Result<(), String> {
         if let PrimitivePolicy::RequireMapping(map) = &policy {
-            for binding in map.0.gates.values() {
+            for binding in map.0.gates.values().chain(map.0.arithmetic.values()) {
                 self.check_mapping_hierarchy(&binding.cell)?;
             }
         }

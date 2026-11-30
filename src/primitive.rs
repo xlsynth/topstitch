@@ -10,7 +10,7 @@ pub use mapping::{FlopByWidthFactory, FlopFlavor, FlopPins, GateMap, Mux2Pins, P
 
 use indexmap::IndexSet;
 use std::collections::HashMap;
-use std::ops::{BitAnd, BitOr, BitXor, Not};
+use std::ops::{Add, BitAnd, BitOr, BitXor, Div, Mul, Neg, Not, Rem, Shl, Shr, Sub};
 use std::sync::Arc;
 
 use num_bigint::{BigInt, BigUint};
@@ -23,13 +23,52 @@ use crate::{
 /// Optional output packing the input and each registered stage, from LSB to MSB.
 pub(crate) const DELAY_STAGES_PORT: &str = "out_stages";
 
-/// Operation performed by a built-in module. Reductions map one word to one bit.
+/// Operation performed by a built-in module. Arithmetic wraps at the data width.
+/// Reductions and comparisons produce one bit. Shift counts and exponents are unsigned.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub enum Primitive {
     And,
     Or,
     Xor,
     Not,
+    Add,
+    Sub,
+    Neg,
+    Mul,
+    Div,
+    Rem,
+    SDiv,
+    SRem,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    SLt,
+    SLe,
+    SGt,
+    SGe,
+    Shl {
+        amount_width: usize,
+    },
+    Shr {
+        amount_width: usize,
+    },
+    AShr {
+        amount_width: usize,
+    },
+    Pow {
+        exponent_width: usize,
+    },
+    /// Wire a narrower input into the low bits and tie the upper bits to zero.
+    ZeroExtend {
+        input_width: usize,
+    },
+    /// Wire a narrower input into the low bits and replicate its top bit above it.
+    SignExtend {
+        input_width: usize,
+    },
     ReduceAnd,
     ReduceOr,
     ReduceXor,
@@ -78,7 +117,8 @@ pub(crate) struct PrimitiveInstances {
 
 impl ModDef {
     /// Returns the built-in definition used by operator sugar in this parent.
-    /// Bitwise gates have input `a`, optional input `b`, and output `y`.
+    /// Bitwise and arithmetic operations have input `a`, optional input `b`, and output `y`.
+    /// `width` is the operand width for comparisons and reductions, and the output width otherwise.
     /// Its internal wiring is fixed. Connect pins on the instantiated primitive, or use
     /// [`ModDef::wrap`] to add surrounding logic in a new definition.
     pub fn primitive_def(&self, kind: Primitive, width: usize) -> ModDef {
@@ -102,6 +142,22 @@ impl ModDef {
                             y.slice(offset + part - 1, offset)
                                 .connect(&def.get_port(format!("d{i}")));
                             offset += part;
+                        }
+                    }
+                    Primitive::ZeroExtend { input_width }
+                    | Primitive::SignExtend { input_width } => {
+                        let a = def.get_port("a");
+                        let y = def.get_port("y");
+                        y.slice(input_width - 1, 0).connect(&a);
+                        if width > *input_width {
+                            if matches!(kind, Primitive::ZeroExtend { .. }) {
+                                y.slice(width - 1, *input_width).tieoff(0);
+                            } else {
+                                let sign = a.bit(input_width - 1);
+                                for bit in *input_width..width {
+                                    y.bit(bit).connect(&sign);
+                                }
+                            }
                         }
                     }
                     Primitive::Delay { cycles: 0, .. } => {
@@ -159,6 +215,29 @@ pub fn concat<T: ConvertibleToPortSlice>(parts: impl IntoIterator<Item = T>) -> 
 
 /// Operations on existing ports and slices. Each result is the output port of a primitive.
 /// Data operands and resets can read the resolved value of an inout port.
+///
+/// Arithmetic evaluates at the common operand width. Extend both inputs before an
+/// operation to keep additional bits. Counts and exponents have independent widths.
+/// Signed comparisons, division, and remainder interpret both operands as two's
+/// complement and also accept negative integers that fit. Results are unsigned ports.
+///
+/// ```
+/// use topstitch::{IO, LogicPort, ModDef};
+/// let top = ModDef::new("Average");
+/// let a = top.add_port("a", IO::Input(8));
+/// let b = top.add_port("b", IO::Input(8));
+/// let sum = a.zero_extend(9) + b.zero_extend(9);
+/// let avg = &sum >> 1;
+/// top.add_port("avg", IO::Output(8)).connect(&avg.slice(7, 0));
+/// avg.bit(8).unused();
+/// ```
+///
+/// A literal on the left of a shift needs its own data width, e.g. `bits(8, 1) << &amount`.
+///
+/// ```compile_fail
+/// use topstitch::Port;
+/// fn shift(amount: &Port) -> Port { 1u8 << amount }
+/// ```
 pub trait LogicPort: ConvertibleToPortSlice {
     /// Reduces all bits to one bit with SystemVerilog unary AND (`&x`).
     fn and(&self) -> Port {
@@ -173,6 +252,114 @@ pub trait LogicPort: ConvertibleToPortSlice {
     /// Computes odd parity with SystemVerilog unary XOR (`^x`).
     fn xor(&self) -> Port {
         unary(Primitive::ReduceXor, self.to_port_slice())
+    }
+
+    /// Compares equal-width bit patterns with SystemVerilog `==`, returning a one-bit signal.
+    fn equals(&self, rhs: impl Into<LogicInput>) -> Port {
+        binary(Primitive::Eq, self.to_port_slice().into(), rhs.into())
+    }
+
+    /// Compares equal-width bit patterns with SystemVerilog `!=`, returning a one-bit signal.
+    fn not_equals(&self, rhs: impl Into<LogicInput>) -> Port {
+        binary(Primitive::Ne, self.to_port_slice().into(), rhs.into())
+    }
+
+    /// Unsigned less than, returning a one-bit signal.
+    fn lt(&self, rhs: impl Into<LogicInput>) -> Port {
+        binary(Primitive::Lt, self.to_port_slice().into(), rhs.into())
+    }
+
+    /// Unsigned less than or equal, returning a one-bit signal.
+    fn le(&self, rhs: impl Into<LogicInput>) -> Port {
+        binary(Primitive::Le, self.to_port_slice().into(), rhs.into())
+    }
+
+    /// Unsigned greater than, returning a one-bit signal.
+    fn gt(&self, rhs: impl Into<LogicInput>) -> Port {
+        binary(Primitive::Gt, self.to_port_slice().into(), rhs.into())
+    }
+
+    /// Unsigned greater than or equal, returning a one-bit signal.
+    fn ge(&self, rhs: impl Into<LogicInput>) -> Port {
+        binary(Primitive::Ge, self.to_port_slice().into(), rhs.into())
+    }
+
+    /// Signed less than, interpreting both words as two's complement.
+    fn slt(&self, rhs: impl Into<LogicInput>) -> Port {
+        signed_binary(Primitive::SLt, self.to_port_slice(), rhs.into())
+    }
+
+    /// Signed less than or equal, interpreting both words as two's complement.
+    fn sle(&self, rhs: impl Into<LogicInput>) -> Port {
+        signed_binary(Primitive::SLe, self.to_port_slice(), rhs.into())
+    }
+
+    /// Signed greater than, interpreting both words as two's complement.
+    fn sgt(&self, rhs: impl Into<LogicInput>) -> Port {
+        signed_binary(Primitive::SGt, self.to_port_slice(), rhs.into())
+    }
+
+    /// Signed greater than or equal, interpreting both words as two's complement.
+    fn sge(&self, rhs: impl Into<LogicInput>) -> Port {
+        signed_binary(Primitive::SGe, self.to_port_slice(), rhs.into())
+    }
+
+    /// Two's complement division, truncated toward zero at the operand width.
+    fn sdiv(&self, rhs: impl Into<LogicInput>) -> Port {
+        signed_binary(Primitive::SDiv, self.to_port_slice(), rhs.into())
+    }
+
+    /// Two's complement remainder at the operand width, with the sign of the dividend.
+    fn srem(&self, rhs: impl Into<LogicInput>) -> Port {
+        signed_binary(Primitive::SRem, self.to_port_slice(), rhs.into())
+    }
+
+    /// Shifts right, copying the sign bit into vacated bits. The unsigned amount has its own width.
+    fn ashr(&self, amount: impl Into<LogicInput>) -> Port {
+        independent_rhs(
+            |amount_width| Primitive::AShr { amount_width },
+            self.to_port_slice().into(),
+            amount.into(),
+        )
+    }
+
+    /// Raises this word to an unsigned exponent, keeping the low bits at the base width.
+    fn pow(&self, exponent: impl Into<LogicInput>) -> Port {
+        independent_rhs(
+            |exponent_width| Primitive::Pow { exponent_width },
+            self.to_port_slice().into(),
+            exponent.into(),
+        )
+    }
+
+    /// Widens to `width` bits with leading zeros. Pure wiring under every policy.
+    /// At equal width this follows the single-part [`concat()`] rule. Panics if narrowing.
+    fn zero_extend(&self, width: usize) -> Port {
+        let a = self.to_port_slice();
+        let input_width = a.width();
+        if width == input_width {
+            return concat([a]);
+        }
+        build(
+            Primitive::ZeroExtend { input_width },
+            width,
+            vec![("a".into(), a.into())],
+        )
+    }
+
+    /// Widens to `width` bits by repeating the top bit. Pure wiring under every policy.
+    /// At equal width this follows the single-part [`concat()`] rule. Panics if narrowing.
+    fn sign_extend(&self, width: usize) -> Port {
+        let a = self.to_port_slice();
+        let input_width = a.width();
+        if width == input_width {
+            return concat([a]);
+        }
+        build(
+            Primitive::SignExtend { input_width },
+            width,
+            vec![("a".into(), a.into())],
+        )
     }
 
     /// Selects `when_true` when this one-bit signal is high. Either data arm may be a literal.
@@ -430,10 +617,43 @@ fn data_width<'a>(inputs: impl IntoIterator<Item = &'a LogicInput>) -> usize {
     width
 }
 
-/// Makes one binary gate and keeps each operand on its original pin.
+/// Applies a binary operation to matching data widths, preserving operand order.
 fn binary(kind: Primitive, a: LogicInput, b: LogicInput) -> Port {
     let width = data_width([&a, &b]);
     build(kind, width, vec![("a".into(), a), ("b".into(), b)])
+}
+
+/// Encodes negative signed literals into the same bit patterns used by ordinary tieoffs.
+fn signed_binary(kind: Primitive, a: PortSlice, mut b: LogicInput) -> Port {
+    if let LogicInput::Integer(value) = &mut b
+        && value.sign() == num_bigint::Sign::Minus
+    {
+        let width = a.width();
+        assert!(
+            *value >= -(BigInt::from(1) << (width - 1)),
+            "signed literal does not fit in {width} bits"
+        );
+        *value += BigInt::from(1) << width;
+    }
+    binary(kind, a.into(), b)
+}
+
+/// Counts and exponents never contribute to the width of the value being shifted or raised.
+fn independent_rhs(kind: impl FnOnce(usize) -> Primitive, a: LogicInput, b: LogicInput) -> Port {
+    let width = a
+        .width()
+        .expect("the left operand needs a data width: use bits(width, value)");
+    let rhs_width = match &b {
+        LogicInput::Integer(value) => usize::try_from(value.bits())
+            .expect("literal width overflow")
+            .max(1),
+        _ => b.width().unwrap(),
+    };
+    build(
+        kind(rhs_width),
+        width,
+        vec![("a".into(), a), ("b".into(), b)],
+    )
 }
 
 /// Builds an indexed mux without expanding the unused address space into ports.
@@ -522,6 +742,30 @@ impl Primitive {
             Self::Or => "or",
             Self::Xor => "xor",
             Self::Not => "not",
+            Self::Add => "add",
+            Self::Sub => "sub",
+            Self::Neg => "neg",
+            Self::Mul => "mul",
+            Self::Div => "div",
+            Self::Rem => "rem",
+            Self::SDiv => "sdiv",
+            Self::SRem => "srem",
+            Self::Eq => "eq",
+            Self::Ne => "ne",
+            Self::Lt => "lt",
+            Self::Le => "le",
+            Self::Gt => "gt",
+            Self::Ge => "ge",
+            Self::SLt => "slt",
+            Self::SLe => "sle",
+            Self::SGt => "sgt",
+            Self::SGe => "sge",
+            Self::Shl { .. } => "shl",
+            Self::Shr { .. } => "shr",
+            Self::AShr { .. } => "ashr",
+            Self::Pow { .. } => "pow",
+            Self::ZeroExtend { .. } => "zero_extend",
+            Self::SignExtend { .. } => "sign_extend",
             Self::ReduceAnd => "reduce_and",
             Self::ReduceOr => "reduce_or",
             Self::ReduceXor => "reduce_xor",
@@ -530,15 +774,76 @@ impl Primitive {
         }
     }
 
+    /// Comparisons take two data words and return a single bit.
+    pub(crate) fn is_comparison(&self) -> bool {
+        matches!(
+            self,
+            Self::Eq
+                | Self::Ne
+                | Self::Lt
+                | Self::Le
+                | Self::Gt
+                | Self::Ge
+                | Self::SLt
+                | Self::SLe
+                | Self::SGt
+                | Self::SGe
+        )
+    }
+
+    /// The port whose width identifies this primitive when instantiating it in another parent.
+    pub(crate) fn data_width_pin(&self) -> &'static str {
+        if self.is_comparison()
+            || matches!(self, Self::ReduceAnd | Self::ReduceOr | Self::ReduceXor)
+        {
+            "a"
+        } else {
+            self.output()
+        }
+    }
+
+    /// Operations that may bind directly to a word-wide arithmetic cell.
+    pub(crate) fn is_arithmetic(&self) -> bool {
+        self.is_comparison()
+            || matches!(
+                self,
+                Self::Add
+                    | Self::Sub
+                    | Self::Neg
+                    | Self::Mul
+                    | Self::Div
+                    | Self::Rem
+                    | Self::SDiv
+                    | Self::SRem
+                    | Self::Shl { .. }
+                    | Self::Shr { .. }
+                    | Self::AShr { .. }
+                    | Self::Pow { .. }
+            )
+    }
+
     /// Pure connectivity is permitted by every policy and requires no technology rule.
     pub(crate) fn is_wiring(&self) -> bool {
-        matches!(self, Self::Concat { .. } | Self::Delay { cycles: 0, .. })
+        matches!(
+            self,
+            Self::Concat { .. }
+                | Self::ZeroExtend { .. }
+                | Self::SignExtend { .. }
+                | Self::Delay { cycles: 0, .. }
+        )
     }
 
     /// Produces a deterministic definition name for explicitly instantiated primitives.
     fn definition_name(&self, width: usize) -> String {
         let stem = format!("topstitch_{}_{width}", self.label());
         match self {
+            Self::Shl { amount_width }
+            | Self::Shr { amount_width }
+            | Self::AShr { amount_width } => format!("{stem}_{amount_width}"),
+            Self::Pow { exponent_width } => format!("{stem}_{exponent_width}"),
+            Self::ZeroExtend { input_width } | Self::SignExtend { input_width } => {
+                format!("{stem}_{input_width}")
+            }
             Self::Select {
                 index_width,
                 arms,
@@ -601,6 +906,32 @@ impl Primitive {
         match self {
             Self::ReduceAnd | Self::ReduceOr | Self::ReduceXor => {
                 return vec![("a".into(), IO::Input(width)), ("y".into(), IO::Output(1))];
+            }
+            Self::ZeroExtend { input_width } | Self::SignExtend { input_width } => {
+                assert!(
+                    *input_width > 0 && *input_width <= width,
+                    "extension needs 0 < input width <= output width; slice to narrow"
+                );
+                ports.push(("a".into(), IO::Input(*input_width)));
+            }
+            Self::Shl {
+                amount_width: rhs_width,
+            }
+            | Self::Shr {
+                amount_width: rhs_width,
+            }
+            | Self::AShr {
+                amount_width: rhs_width,
+            }
+            | Self::Pow {
+                exponent_width: rhs_width,
+            } => {
+                assert!(
+                    *rhs_width > 0,
+                    "shift count or exponent width must be positive"
+                );
+                ports.push(("a".into(), IO::Input(width)));
+                ports.push(("b".into(), IO::Input(*rhs_width)));
             }
             Self::Concat { widths } => {
                 assert!(
@@ -669,12 +1000,13 @@ impl Primitive {
             }
             _ => {
                 ports.push(("a".into(), IO::Input(width)));
-                if *self != Self::Not {
+                if !matches!(self, Self::Not | Self::Neg) {
                     ports.push(("b".into(), IO::Input(width)));
                 }
             }
         }
-        ports.push((self.output().into(), IO::Output(width)));
+        let output_width = if self.is_comparison() { 1 } else { width };
+        ports.push((self.output().into(), IO::Output(output_width)));
         if let Self::Delay { cycles, .. } = self {
             let stages = cycles
                 .checked_add(1)
@@ -694,40 +1026,62 @@ macro_rules! logic_operators {
                 unary(Primitive::Not, self.to_port_slice())
             }
         }
+        impl Neg for $receiver {
+            type Output = Port;
+            fn neg(self) -> Port {
+                unary(Primitive::Neg, self.to_port_slice())
+            }
+        }
         binary_operator!($receiver, BitAnd, bitand, And);
         binary_operator!($receiver, BitOr, bitor, Or);
         binary_operator!($receiver, BitXor, bitxor, Xor);
+        binary_operator!($receiver, Add, add, Add);
+        binary_operator!($receiver, Sub, sub, Sub);
+        binary_operator!($receiver, Mul, mul, Mul);
+        binary_operator!($receiver, Div, div, Div);
+        binary_operator!($receiver, Rem, rem, Rem);
+        binary_operator!(
+            $receiver, Shl, shl, independent_rhs,
+            |amount_width| Primitive::Shl { amount_width };
+            Tieoff
+        );
+        binary_operator!(
+            $receiver, Shr, shr, independent_rhs,
+            |amount_width| Primitive::Shr { amount_width };
+            Tieoff
+        );
     };
 }
 macro_rules! binary_operator {
+    // Only data operands of matching width can infer a literal's width from the other operand.
     ($receiver:ty, $trait:ident, $method:ident, $kind:ident) => {
-        impl<R: Into<LogicInput>> $trait<R> for $receiver {
-            type Output = Port;
-            fn $method(self, rhs: R) -> Port {
-                binary(Primitive::$kind, self.into(), rhs.into())
-            }
-        }
-        // Rust requires concrete left-hand types when implementing a standard operator for a foreign type.
-        literal_left_operator!($receiver, $trait, $method, $kind;
+        binary_operator!($receiver, $trait, $method, binary, Primitive::$kind;
             i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize,
             BigInt, BigUint, Tieoff);
     };
-}
-macro_rules! literal_left_operator {
-    ($signal:ty, $trait:ident, $method:ident, $kind:ident; $($literal:ty),+) => {$(
-        impl $trait<$signal> for $literal {
+    ($receiver:ty, $trait:ident, $method:ident, $build:ident, $kind:expr; $($literal:ty),+) => {
+        impl<R: Into<LogicInput>> $trait<R> for $receiver {
             type Output = Port;
-            fn $method(self, rhs: $signal) -> Port {
-                binary(Primitive::$kind, self.into(), rhs.into())
+            fn $method(self, rhs: R) -> Port {
+                $build($kind, self.into(), rhs.into())
             }
         }
-        impl $trait<$signal> for &$literal {
-            type Output = Port;
-            fn $method(self, rhs: $signal) -> Port {
-                binary(Primitive::$kind, self.into(), rhs.into())
+        // Rust requires concrete left-hand types when implementing a standard operator for a foreign type.
+        $(
+            impl $trait<$receiver> for $literal {
+                type Output = Port;
+                fn $method(self, rhs: $receiver) -> Port {
+                    $build($kind, self.into(), rhs.into())
+                }
             }
-        }
-    )+};
+            impl $trait<$receiver> for &$literal {
+                type Output = Port;
+                fn $method(self, rhs: $receiver) -> Port {
+                    $build($kind, self.into(), rhs.into())
+                }
+            }
+        )+
+    };
 }
 
 logic_operators!(Port);

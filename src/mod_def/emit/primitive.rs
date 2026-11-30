@@ -303,6 +303,16 @@ impl Primitive {
         if let Some(output) = output {
             assign(file, *module, &output, &value);
         } else {
+            // The primitive's output port is unsigned even when the producing operation is signed.
+            let value = if matches!(
+                self,
+                Self::SDiv | Self::SRem | Self::AShr { .. } | Self::SignExtend { .. }
+            ) {
+                let unsigned = file.make_extern_type("unsigned");
+                file.make_type_cast(&unsigned, &value)
+            } else {
+                value
+            };
             nets.inline_values
                 .insert((name.to_owned(), self.output().to_owned()), value);
         }
@@ -337,6 +347,59 @@ impl Primitive {
         nets: &mut NetCollection,
     ) -> Expr {
         match self {
+            Self::Add => file.make_add(&inputs[0], &inputs[1]),
+            Self::Sub => file.make_sub(&inputs[0], &inputs[1]),
+            Self::Neg => file.make_negate(&inputs[0]),
+            Self::Mul => file.make_mul(&inputs[0], &inputs[1]),
+            Self::Div => file.make_div(&inputs[0], &inputs[1]),
+            Self::Rem => file.make_mod(&inputs[0], &inputs[1]),
+            Self::Pow { .. } => file.make_power(&inputs[0], &inputs[1]),
+            Self::Eq => file.make_eq(&inputs[0], &inputs[1]),
+            Self::Ne => file.make_ne(&inputs[0], &inputs[1]),
+            Self::Lt => file.make_lt(&inputs[0], &inputs[1]),
+            Self::Le => file.make_le(&inputs[0], &inputs[1]),
+            Self::Gt => file.make_gt(&inputs[0], &inputs[1]),
+            Self::Ge => file.make_ge(&inputs[0], &inputs[1]),
+            Self::Shl { .. } => file.make_shll(&inputs[0], &inputs[1]),
+            Self::Shr { .. } => file.make_shrl(&inputs[0], &inputs[1]),
+            Self::AShr { .. } => {
+                let lhs = signed(file, &inputs[0]);
+                file.make_shra(&lhs, &inputs[1])
+            }
+            Self::SDiv | Self::SRem | Self::SLt | Self::SLe | Self::SGt | Self::SGe => {
+                let lhs = signed(file, &inputs[0]);
+                let rhs = signed(file, &inputs[1]);
+                match self {
+                    Self::SDiv => file.make_div(&lhs, &rhs),
+                    Self::SRem => file.make_mod(&lhs, &rhs),
+                    Self::SLt => file.make_lt(&lhs, &rhs),
+                    Self::SLe => file.make_le(&lhs, &rhs),
+                    Self::SGt => file.make_gt(&lhs, &rhs),
+                    Self::SGe => file.make_ge(&lhs, &rhs),
+                    _ => unreachable!(),
+                }
+            }
+            Self::ZeroExtend { input_width } | Self::SignExtend { input_width }
+                if *input_width == width =>
+            {
+                inputs[0]
+            }
+            Self::ZeroExtend { input_width } => {
+                // A concatenation evaluates the input at its original width, even for an inlined sum.
+                let padding = file
+                    .make_literal(
+                        &format!("bits[{}]:0", width - input_width),
+                        &LiteralFormat::Hex,
+                    )
+                    .unwrap();
+                file.make_concat(&[&padding, &inputs[0]])
+            }
+            Self::SignExtend { .. } => {
+                let input = signed(file, &inputs[0]);
+                let ty = file.make_bit_vector_type(width as i64, false);
+                let size = file.type_width_expr(ty).unwrap();
+                file.make_width_cast(&size, &input)
+            }
             Self::And => file.make_bitwise_and(&inputs[0], &inputs[1]),
             Self::Or => file.make_bitwise_or(&inputs[0], &inputs[1]),
             Self::Xor => file.make_bitwise_xor(&inputs[0], &inputs[1]),
@@ -448,12 +511,13 @@ impl Primitive {
     fn uses_word_inputs(&self) -> bool {
         match self {
             Self::Select { arms, .. } => *arms != 0 && !self.is_binary_mux(),
-            Self::ReduceAnd
-            | Self::ReduceOr
-            | Self::ReduceXor
-            | Self::Flop { .. }
-            | Self::Delay { cycles: 1.., .. } => true,
-            _ => false,
+            Self::And
+            | Self::Or
+            | Self::Xor
+            | Self::Not
+            | Self::Concat { .. }
+            | Self::Delay { cycles: 0, .. } => false,
+            _ => true,
         }
     }
 
@@ -526,15 +590,33 @@ impl Primitive {
                     .map(|bit| slice_bits(q, out.len(), bit, bit, file, options))
                     .collect()
             }
-            Self::ReduceAnd | Self::ReduceOr | Self::ReduceXor => {
-                vec![self.emit_value(1, word_inputs, file, module, nets)]
-            }
             Self::And | Self::Or | Self::Xor | Self::Not => (0..out.len())
                 .map(|bit| {
                     let operands: Vec<_> = inputs.iter().map(|pin| pin[bit]).collect();
                     self.emit_value(1, &operands, file, module, nets)
                 })
                 .collect(),
+            _ => {
+                let width = out.len();
+                let value = self.emit_value(width, word_inputs, file, module, nets);
+                if width == 1 {
+                    vec![value]
+                } else {
+                    // Compute the word once. SV allows bit-selects on the named result.
+                    let ty = file.make_bit_vector_type(width as i64, false);
+                    let result = file.add_wire(
+                        module,
+                        &nets.unique_name(&format!("{}_value", self.label())),
+                        &ty,
+                    );
+                    assign(file, module, &result.to_expr(), &value);
+                    (0..width)
+                        .map(|bit| {
+                            slice_bits(result.to_indexable_expr(), width, bit, bit, file, options)
+                        })
+                        .collect()
+                }
+            }
         };
         for (lhs, rhs) in out.iter().zip(values).rev() {
             assign(file, module, lhs, &rhs);
@@ -621,6 +703,12 @@ impl Primitive {
         file.block_add_nonblocking_assignment(load, &q, &next);
         storage.to_indexable_expr()
     }
+}
+
+/// SV's signing cast keeps the operand's own width, including for a nested expression.
+fn signed(file: &mut VastFile, value: &Expr) -> Expr {
+    let ty = file.make_extern_type("signed");
+    file.make_type_cast(&ty, value)
 }
 
 /// Selects the last registered word from a packed delay shift register.

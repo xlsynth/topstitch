@@ -185,6 +185,142 @@ fn scalar_cells_assemble_words_balanced_trees_and_reset_flavors() {
 }
 
 #[test]
+fn arithmetic_bindings_select_the_exact_width_operation_and_operand_order() {
+    let rtl = "
+        module Diff #(parameter W=8)(input [W-1:0] subtrahend, minuend, output [W-1:0] result, output borrow);
+          assign result = minuend - subtrahend;
+          assign borrow = minuend < subtrahend;
+        endmodule
+        module Less(input signed [7:0] x, y, output lt); assign lt = x < y; endmodule
+        module Neg8(input [7:0] x, output [7:0] z); assign z = -x; endmodule
+        module Barrel #(parameter N=2)(input [7:0] d, input [N-1:0] n, output [7:0] z);
+          assign z = d << n;
+        endmodule
+        module Power(input [7:0] d, input [2:0] n, output [7:0] z); assign z = d ** n; endmodule";
+    let import = |name| ModDef::from_verilog(name, rtl).unwrap();
+    let mut map = GateMap::new();
+    let diff = import("Diff");
+    for width in [4, 8] {
+        map.arithmetic(
+            Primitive::Sub,
+            diff.parameterize(&[("W", width)]),
+            ["minuend", "subtrahend"],
+            "result",
+        )
+        .unwrap();
+    }
+    map.arithmetic(Primitive::SLt, import("Less"), ["x", "y"], "lt")
+        .unwrap();
+    map.arithmetic(Primitive::Neg, import("Neg8"), ["x"], "z")
+        .unwrap();
+    let barrel = import("Barrel");
+    for amount_width in [2, 3] {
+        map.arithmetic(
+            Primitive::Shl { amount_width },
+            barrel.parameterize(&[("N", amount_width)]),
+            ["d", "n"],
+            "z",
+        )
+        .unwrap();
+    }
+    map.arithmetic(
+        Primitive::Pow { exponent_width: 3 },
+        import("Power"),
+        ["d", "n"],
+        "z",
+    )
+    .unwrap();
+
+    let top = ModDef::new("Top");
+    top.set_primitive_policy(PrimitivePolicy::RequireMapping(map))
+        .unwrap();
+    let a = top.add_port("a", IO::Input(8));
+    let b = top.add_port("b", IO::Input(8));
+    let n = top.add_port("n", IO::Input(3));
+    for (out, result, physical) in [
+        ("diff8", &a - &b, "Diff"),
+        ("diff4", a.slice(3, 0) - b.slice(3, 0), "Diff"),
+        ("lt", a.slt(&b), "Less"),
+        ("neg", -&a, "Neg8"),
+        ("s2", &a << n.slice(1, 0), "Barrel"),
+        ("s3", &a << &n, "Barrel"),
+        ("power", a.pow(&n), "Power"),
+    ] {
+        let inst = result.get_mod_inst().unwrap();
+        let children = inst.get_instances();
+        assert_eq!(children.len(), 1, "{out}");
+        assert_eq!(children[0].get_mod_def().get_name(), physical);
+        top.add_port(out, IO::Output(result.io().width()))
+            .connect(&result);
+    }
+    let sv = top.emit(Default::default());
+    assert!(
+        sv.contains(".minuend(a)") && sv.contains(".subtrahend(b)"),
+        "{sv}"
+    );
+    assert!(sv.contains(".lt(y)"), "{sv}");
+    ModDef::from_verilog("Top", format!("{rtl}\n{sv}")).unwrap();
+}
+
+#[test]
+fn invalid_or_missing_arithmetic_rules_leave_the_parent_untouched() {
+    let rtl =
+        "module Cell8(input [7:0] d, input [1:0] n, output [7:0] z); assign z = d << n; endmodule";
+    let cell = ModDef::from_verilog("Cell8", rtl).unwrap();
+    let mut map = GateMap::new();
+    let shift = Primitive::Shl { amount_width: 2 };
+    assert!(
+        map.arithmetic(Primitive::Add, cell.clone(), ["d", "n"], "z")
+            .is_err()
+    );
+    assert!(
+        map.arithmetic(Primitive::Lt, cell.clone(), ["d", "d"], "z")
+            .is_err()
+    );
+    assert!(
+        map.arithmetic(shift.clone(), cell.clone(), ["d"], "z")
+            .is_err()
+    );
+    assert!(
+        map.arithmetic(
+            Primitive::SignExtend { input_width: 2 },
+            cell.clone(),
+            ["n"],
+            "z"
+        )
+        .is_err()
+    );
+    map.arithmetic(shift.clone(), cell.clone(), ["d", "n"], "z")
+        .unwrap();
+    assert!(map.arithmetic(shift, cell, ["d", "n"], "z").is_err());
+
+    for policy in [
+        PrimitivePolicy::RequireMapping(map),
+        PrimitivePolicy::Forbid,
+    ] {
+        let top = ModDef::new("Wiring");
+        top.set_primitive_policy(policy).unwrap();
+        let a = top.add_port("a", IO::Input(8));
+        let amt = top.add_port("amt", IO::Input(3));
+        let x = catch_unwind(AssertUnwindSafe(|| &a << &amt));
+        assert!(x.is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| &a - 1)).is_err());
+        assert!(top.get_instances().is_empty());
+        assert!(a.get_connections().is_empty() && amt.get_connections().is_empty());
+
+        let expanded = [
+            ("signed_word", amt.sign_extend(8)),
+            ("unsigned_word", amt.zero_extend(8)),
+        ];
+        for (name, result) in expanded {
+            top.add_port(name, IO::Output(8)).connect(&result);
+        }
+        a.unused();
+        ModDef::from_verilog("Wiring", top.emit(Default::default())).unwrap();
+    }
+}
+
+#[test]
 fn whole_delay_precedes_flops_and_pipeline_uses_its_owning_module_policy() {
     let mut map = library();
     map.delay(FlopFlavor::posedge(), flop_pins(None), |width, depth| {

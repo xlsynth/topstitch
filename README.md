@@ -38,7 +38,7 @@ To use a prebuilt library, see the [slang-rs documentation](https://github.com/x
 
 ## Basic usage
 
-Ports and slices can express gates, muxes, flops, and delays between blocks. The user guide shows how to build these operations and map them to library cells in [Add logic between instances](docs/guide/logic-between-instances.md).
+Ports and slices can express gates, arithmetic, comparisons, shifts, muxes, flops, and delays between blocks. The user guide shows how to build these operations and map them to library cells in [Add logic between instances](docs/guide/logic-between-instances.md).
 
 Define two module stubs, instantiate them in a top-level module, and connect
 their ports:

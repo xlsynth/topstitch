@@ -18,7 +18,7 @@ impl PortSlice {
     ///
     /// Tracing stops at behavioral logic primitive pins and at modules whose usage stops descent.
     /// Mapped definitions descend to their physical cells. Forwarded outputs, concatenations,
-    /// and zero-cycle delays contribute fanout where their bits reach a receiver or a root port.
+    /// extensions, and zero-cycle delays contribute fanout where their bits reach a receiver or a root port.
     /// A slice contained in a single concat part traces through the wiring in either direction.
     ///
     /// This function does not currently support the following situations:

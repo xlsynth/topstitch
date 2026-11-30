@@ -34,7 +34,8 @@ use std::fmt;
 pub struct EmitOptions {
     /// Validate the module definition before emitting Verilog.
     pub validate: bool,
-    /// Emit each bit of a continuous assignment as a separate assignment.
+    /// Drive each output bit with a separate assignment. Operations such as addition
+    /// compute one word-wide intermediate so all bits share the same result.
     pub bitblast_assignments: bool,
     /// Preserve a single-bit slice such as `x[2:2]` instead of simplifying it to `x[2]`.
     pub preserve_single_bit_slices: bool,

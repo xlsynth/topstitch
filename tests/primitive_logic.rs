@@ -533,6 +533,43 @@ fn hierarchy_trace_stops_at_logic_and_preserves_concat_and_zero_delay_bit_offset
 }
 
 #[test]
+fn extension_traces_low_bits_and_sign_fanout_as_wiring() {
+    let top = ModDef::new("Extend");
+    let sign_data = top.add_port("s", IO::Input(3));
+    let zero_data = top.add_port("z", IO::Input(3));
+    let signed = sign_data.sign_extend(7);
+    let unsigned = zero_data.zero_extend(7);
+    let s = top.add_port("sign_out", IO::Output(7));
+    let z = top.add_port("zero_out", IO::Output(7));
+    s.connect(&signed);
+    z.connect(&unsigned);
+    for bit in 0..7 {
+        assert_eq!(
+            s.bit(bit).trace_through_hierarchy(),
+            Some(sign_data.bit(bit.min(2)))
+        );
+        assert_eq!(
+            z.bit(bit).trace_through_hierarchy(),
+            (bit < 3).then(|| zero_data.bit(bit))
+        );
+    }
+    assert_eq!(sign_data.bit(0).trace_through_hierarchy(), Some(s.bit(0)));
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| sign_data
+            .bit(2)
+            .trace_through_hierarchy()))
+        .is_err()
+    );
+    assert_eq!(
+        zero_data.slice(2, 0).trace_through_hierarchy(),
+        Some(z.slice(2, 0))
+    );
+    let def = unsigned.get_mod_inst().unwrap().get_mod_def();
+    assert!(def.get_port("y").slice(6, 3).has_tieoff_connection());
+    top.emit(Default::default());
+}
+
+#[test]
 fn primitive_usage_requires_an_explicit_wrapper() {
     use topstitch::Usage;
     let top = ModDef::new("Top");

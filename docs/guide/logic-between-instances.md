@@ -50,7 +50,7 @@ top.add_port("data", IO::Output(500)).connect(&enabled.select(filtered, 0));
 top.add_port("status", IO::Output(8)).connect(&enabled.select(bits(8, 3), 0));
 ```
 
-Literal values must be nonnegative and fit the inferred or explicit width. TopStitch preserves a gate even when an operand is a constant. For example, `&bus | 0` creates an OR with a tied input that a connection query can find.
+Bit-pattern literals must be nonnegative and fit the inferred or explicit width. Signed comparisons, division, and remainder also accept negative integers that fit the signed width. TopStitch preserves a gate even when an operand is a constant. For example, `&bus | 0` creates an OR with a tied input that a connection query can find.
 
 `concat([high, low])` assembles a new bus in SystemVerilog order. The last part occupies the least significant bits. It accepts a nonempty iterator of ports or slices from the same scope. In the tagging helper both parts are slices, so Rust can put them in the same array. Concatenation is wiring under every primitive policy.
 
@@ -63,6 +63,44 @@ let io = child.get_port("io");
 io.slice(3, 2).connect(&pads.slice(1, 0));
 io.slice(1, 0).connect(&pads.slice(3, 2));
 ```
+
+## Choose the width before doing arithmetic
+
+Suppose two eight-bit samples need to be averaged. Adding them takes nine bits if the sum must retain the carry. Widen both inputs before adding them.
+
+```rust
+use topstitch::{IO, LogicPort, ModDef};
+
+let top = ModDef::new("Average");
+let a = top.add_port("a", IO::Input(8));
+let b = top.add_port("b", IO::Input(8));
+let sum = a.zero_extend(9) + b.zero_extend(9);
+let average = sum >> 1;
+top.add_port("mean", IO::Output(8)).connect(&average.slice(7, 0));
+average.bit(8).unused();
+```
+
+For inputs 255 and 1, the nine-bit sum is 256 and the average is 128. With `(&a + &b) >> 1`, the eight-bit sum wraps to zero before the shift. Widening that sum afterward gives zero too. Naming the sum, sharing it between consumers, and inlining it into a larger expression all preserve the width chosen at the addition.
+
+| Operation | Rust expression | Result |
+| --- | --- | --- |
+| Add, subtract, negate, multiply | `&a + &b`, `&a - &b`, `-&a`, `&a * &b` | Low W bits |
+| Unsigned divide and remainder | `&a / &b`, `&a % &b` | W bits |
+| Signed divide and remainder | `a.sdiv(&b)`, `a.srem(&b)` | W bits, quotient rounds toward zero |
+| Power | `a.pow(&exponent)` | Low W bits of the power |
+| Logical shifts | `&a << &amount`, `&a >> &amount` | W bits, zero fill |
+| Arithmetic right shift | `a.ashr(&amount)` | W bits, sign fill |
+| Equality and inequality | `a.equals(&b)`, `a.not_equals(&b)` | One bit, SV `==` and `!=` |
+| Unsigned ordering | `a.lt(&b)`, `a.le(&b)`, `a.gt(&b)`, `a.ge(&b)` | One bit |
+| Signed ordering | `a.slt(&b)`, `a.sle(&b)`, `a.sgt(&b)`, `a.sge(&b)` | One bit |
+
+W is the width of the data operand. Two data operands must have the same width. For a full signed eight-by-eight product use `a.sign_extend(16) * b.sign_extend(16)`. Both extension methods take the desired **total width**. They are wiring under every policy. At equal width they follow the single-part `concat` rule. Use a slice to narrow.
+
+Signedness belongs to the operation. On an eight-bit port, `a.slt(-1)` and `a.slt(0xff)` compare against the same two's complement value. The result of every operation is a regular port. For example, `a.sdiv(&b) >> 1` zero-fills. Use `a.sdiv(&b).ashr(1)` to copy the sign bit. Rust's `a == b` compares the two port handles while building the design. Use `a.equals(&b)` for a hardware signal, as in `count.equals(&limit).select(0, &count + 1)`.
+
+Shift amounts and exponents are unsigned and have their own widths. A port, slice, or `bits(width, value)` supplies that width directly. A bare count such as the `3` in `&a << 3` takes the smallest unsigned width that holds it (two bits here, one bit for zero). For a literal on the left of a shift, write `bits(8, 1) << &amount` to specify the data width. A count at least as large as W fills the entire result with the fill bit.
+
+Under `Allow`, division, remainder, and power emit the corresponding combinational SV operators. Division and remainder by zero yield unknown bits in simulation. Check synthesis support and timing for the operands you use, particularly a variable divisor or exponent. A register or multiple cycles require an explicit sequential operation or a separate implementation.
 
 ## Choose a mux or a priority chain
 
@@ -109,9 +147,9 @@ Choose the policy on the `ModDef` that owns the operation, before creating its f
 
 | Policy | What the generator builds |
 | --- | --- |
-| `PrimitivePolicy::Allow` (default) | Word-wide bitwise operators, mux data paths, and inferred registers. Anonymous operations can appear inline in SV. |
+| `PrimitivePolicy::Allow` (default) | Word-wide arithmetic, bitwise operators, comparisons, shifts, mux data paths, and inferred registers. Anonymous operations can appear inline in SV. |
 | `PrimitivePolicy::RequireMapping(lib)` | A structural body built from the registered library cells. A missing binding fails when the generator requests the operation. |
-| `PrimitivePolicy::Forbid` | Wiring and ordinary module instances. Requesting primitive logic in this definition fails. Connections, tieoffs, concatenation, and zero-cycle delays are legal. |
+| `PrimitivePolicy::Forbid` | Wiring and ordinary module instances. Requesting primitive logic in this definition fails. Connections, tieoffs, concatenation, extensions, and zero-cycle delays are legal. |
 
 The example cell library defines a one-bit AND in [logic_cells.sv](../../examples/input/logic_cells.sv).
 
@@ -146,9 +184,30 @@ assert_eq!(gate.get_mod_def().primitive_kind(), Some(Primitive::And));
 assert_eq!(gate.get_instances().len(), 8);
 ```
 
+For arithmetic, register one cell for the whole operation. For example, here is a binding for an eight-bit subtractor, with the minuend first.
+
+```rust
+use topstitch::{GateMap, IO, ModDef, Primitive, PrimitivePolicy};
+
+let cell = ModDef::from_verilog("Sub8", "
+    module Sub8(input logic [7:0] lhs, input logic [7:0] rhs, output logic [7:0] diff);
+        assign diff = lhs - rhs;
+    endmodule
+").unwrap();
+let mut lib = GateMap::new();
+lib.arithmetic(Primitive::Sub, cell, ["lhs", "rhs"], "diff").unwrap();
+let top = ModDef::new("Delta");
+top.set_primitive_policy(PrimitivePolicy::RequireMapping(lib)).unwrap();
+let current = top.add_port("current", IO::Input(8));
+let previous = top.add_port("previous", IO::Input(8));
+top.add_port("delta", IO::Output(8)).connect(&(current - previous));
+```
+
+The first cell input gives the data width. Bind each operation and width you intend to use. For a shifter, `Primitive::Shl { amount_width: 3 }` also specifies the count pin's width. For power, `Primitive::Pow { exponent_width: 3 }` does the same for the exponent. Use an explicitly sized count such as `bits(3, 1)` to select that binding for a constant shift. Comparators have a one-bit output. A negation takes one input. TopStitch checks all the pin widths and directions, leaves extra outputs such as carry unused, and requires every cell input to be bound. Missing word bindings fail even if the library contains scalar gates.
+
 The returned port belongs to an ordinary `ModInst` in the logical hierarchy. Connection extraction can visit the gate and its pins even when default RTL folds it into an expression. Under a map, its physical cell children are already available when the expression returns. If a net needs a recognizable name, use the existing `specify_net_name` API. To name the instance itself, instantiate the primitive explicitly and connect its formal ports. This takes the same policy path as the operator. Wire the instance pins in the parent module. The primitive’s definition can be shared by multiple instances, so its internal wiring is read-only.
 
-The default emitter keeps word-wide operations such as `assign y = a & b;`. It introduces intermediate wires for long expression chains and preserves a shared net when a child’s `inout` pin can drive it. With `EmitOptions::bitblast_assignments`, each continuous assignment drives one bit, including primitive results. A four-bit AND then emits four one-bit AND assignments. This formatting option preserves the primitive graph, gate mapping, and number of clocked processes. An explicitly unused gate result still emits the requested operation.
+The default emitter keeps word-wide operations such as `assign y = a & b;`. It introduces intermediate wires for long expression chains and preserves a shared net when a child’s `inout` pin can drive it. With `EmitOptions::bitblast_assignments`, a four-bit AND emits four one-bit AND assignments. Operations that depend on the whole word, such as addition, compute the word once and drive the output bits from that result. This formatting option preserves the primitive graph, gate mapping, and number of clocked processes. An explicitly unused gate result still emits the requested operation.
 
 A hierarchy trace ends at the pin of a behavioral gate or register. Through mapped logic it can reach a physical cell. On a delay mapped to a chain of flops, leaving a stage tap open preserves the point-to-point trace between adjacent flops. Connecting a receiver to the tap creates fanout on the observed bits of that delay instance. If a wrapper forwards the tap, tracing follows the connected bits through the enclosing instances. An unused wrapper output or a net name alone leaves the stage-to-stage path point-to-point. A tap that reaches a receiver or a top-level output counts as fanout. Concatenations and zero-cycle delays preserve bit positions while tracing in either direction. A slice spanning several independently connected concat parts has no single endpoint.
 

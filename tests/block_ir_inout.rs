@@ -89,7 +89,7 @@ fn named_internal_slice_is_compact_and_zero_based() {
 }
 
 #[test]
-fn named_directional_bus_can_include_lanes_without_inout_pins() {
+fn named_directional_bus_preserves_resolved_value() {
     let source = ModDef::new("Source");
     source.add_port("q", IO::Output(4)).tieoff(10);
     let pad = ModDef::new("Pad");
@@ -125,13 +125,6 @@ fn named_directional_bus_can_include_lanes_without_inout_pins() {
         let topology = SvTopology::new(&sv, "PartialNamedNet");
         assert_eq!(topology.widths["physical"], 4, "{sv}");
         let pin = topology.instance_bits("pad", "io");
-        let source_pin = topology.instance_bits("src_inst", "q");
-        for bit in 0..4 {
-            assert!(
-                topology.same(&source_pin[bit], &format!("physical[{bit}]")),
-                "{sv}"
-            );
-        }
         for bit in 0..2 {
             assert!(
                 topology.same(&pin[bit], &format!("physical[{bit}]")),

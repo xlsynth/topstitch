@@ -2025,7 +2025,8 @@ dependencies = [
 
 [[package]]
 name = "xlsynth"
-version = "0.86.0"
+version = "0.88.0"
+source = "git+https://github.com/xlsynth/xlsynth-crate.git?rev=128afe811b4cb419b51d835fb6212a5ce43a9b34#128afe811b4cb419b51d835fb6212a5ce43a9b34"
 dependencies = [
  "cc",
  "libc",
@@ -2043,7 +2044,8 @@ dependencies = [
 
 [[package]]
 name = "xlsynth-codegen"
-version = "0.86.0"
+version = "0.88.0"
+source = "git+https://github.com/xlsynth/xlsynth-crate.git?rev=128afe811b4cb419b51d835fb6212a5ce43a9b34#128afe811b4cb419b51d835fb6212a5ce43a9b34"
 dependencies = [
  "clap",
  "log",
@@ -2055,7 +2057,8 @@ dependencies = [
 
 [[package]]
 name = "xlsynth-ir-value"
-version = "0.86.0"
+version = "0.88.0"
+source = "git+https://github.com/xlsynth/xlsynth-crate.git?rev=128afe811b4cb419b51d835fb6212a5ce43a9b34#128afe811b4cb419b51d835fb6212a5ce43a9b34"
 dependencies = [
  "num-bigint",
  "serde_json",
@@ -2064,7 +2067,8 @@ dependencies = [
 
 [[package]]
 name = "xlsynth-pir"
-version = "0.86.0"
+version = "0.88.0"
+source = "git+https://github.com/xlsynth/xlsynth-crate.git?rev=128afe811b4cb419b51d835fb6212a5ce43a9b34#128afe811b4cb419b51d835fb6212a5ce43a9b34"
 dependencies = [
  "bitvec",
  "blake3",
@@ -2085,7 +2089,8 @@ dependencies = [
 
 [[package]]
 name = "xlsynth-sys"
-version = "0.86.0"
+version = "0.88.0"
+source = "git+https://github.com/xlsynth/xlsynth-crate.git?rev=128afe811b4cb419b51d835fb6212a5ce43a9b34#128afe811b4cb419b51d835fb6212a5ce43a9b34"
 dependencies = [
  "flate2",
  "libc",
@@ -2097,7 +2102,8 @@ dependencies = [
 
 [[package]]
 name = "xlsynth-vast"
-version = "0.86.0"
+version = "0.88.0"
+source = "git+https://github.com/xlsynth/xlsynth-crate.git?rev=128afe811b4cb419b51d835fb6212a5ce43a9b34#128afe811b4cb419b51d835fb6212a5ce43a9b34"
 dependencies = [
  "num-bigint",
 ]

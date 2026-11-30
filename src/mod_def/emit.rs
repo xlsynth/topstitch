@@ -67,8 +67,12 @@ impl NetCollection {
                     self.names.reserve_generated(&base).unwrap_or(base)
                 }
             };
-            let data_type = file.make_bit_vector_type(width as i64, false);
+            let width = i64::try_from(width).expect("wire width exceeds the VAST limit");
+            let data_type = file
+                .make_bit_vector_type(width, false)
+                .unwrap_or_else(|err| panic!("invalid type for wire {name}: {err}"));
             file.add_wire(*module, &name, &data_type)
+                .unwrap_or_else(|err| panic!("cannot declare wire {name}: {err}"))
         })
     }
 
@@ -139,17 +143,23 @@ impl ModDef {
                 .ok_or_else(|| {
                     format!("invalid width {} for port {}.{name}", io.width(), core.name)
                 })?;
-            let data_type = file.make_bit_vector_type(width, false);
+            let data_type = file
+                .make_bit_vector_type(width, false)
+                .map_err(|err| format!("invalid type for port {}.{name}: {err}", core.name))?;
             let port = match io {
                 IO::Input(_) => file.add_input(module, name, &data_type),
                 IO::Output(_) => file.add_output(module, name, &data_type),
                 IO::InOut(_) => file.add_inout(module, name, &data_type),
-            };
+            }
+            .map_err(|err| format!("cannot declare port {}.{name}: {err}", core.name))?;
             ports.insert(name.clone(), port);
         }
         if core.usage == Usage::EmitStubAndStop {
             for (name, value) in core.sv_parameter_expressions(file)? {
-                file.add_parameter_port(module, &name, &value);
+                file.add_parameter_port(module, &name, &value)
+                    .map_err(|err| {
+                        format!("cannot declare parameter {}.{name}: {err}", core.name)
+                    })?;
             }
         }
         Ok((module, ports))
@@ -277,7 +287,9 @@ impl ModDef {
 
                 connection_expressions.push(connection_expression.map(|expr| {
                     if let Some(enum_t) = enum_t {
-                        file.make_type_cast(&enum_t, &expr)
+                        file.make_type_cast(&enum_t, &expr).unwrap_or_else(|err| {
+                            panic!("cannot cast {inst_name}.{port_name}: {err}")
+                        })
                     } else {
                         expr
                     }
@@ -297,21 +309,26 @@ impl ModDef {
             let parameter_expressions: Vec<&Expr> = parameter_expr_vals.iter().collect();
             let parameter_port_name_refs: Vec<&str> =
                 parameter_port_names.iter().map(|s| s.as_str()).collect();
-            let instantiation = file.make_instantiation(
-                &module_name,
-                inst_name,
-                &parameter_port_name_refs,
-                &parameter_expressions,
-                &connection_port_names
-                    .iter()
-                    .map(|s| s.as_str())
-                    .collect::<Vec<&str>>(),
-                &connection_expressions
-                    .iter()
-                    .map(|o| o.as_ref())
-                    .collect::<Vec<_>>(),
-            );
-            file.add_member_instantiation(module, instantiation);
+            let instantiation = file
+                .make_instantiation(
+                    &module_name,
+                    inst_name,
+                    &parameter_port_name_refs,
+                    &parameter_expressions,
+                    &connection_port_names
+                        .iter()
+                        .map(|s| s.as_str())
+                        .collect::<Vec<&str>>(),
+                    &connection_expressions
+                        .iter()
+                        .map(|o| o.as_ref())
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap_or_else(|err| {
+                    panic!("cannot instantiate {module_name} as {inst_name}: {err}")
+                });
+            file.add_member_instantiation(module, instantiation)
+                .unwrap_or_else(|err| panic!("cannot add instance {inst_name}: {err}"));
         }
 
         // Emit assign statements for ModDef ports if necessary

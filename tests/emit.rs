@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use rstest::rstest;
 use topstitch::*;
 
 #[test]
@@ -9,6 +10,7 @@ fn test_emit_options_override_one_setting() {
         bitblast_assignments: false,
         preserve_single_bit_slices: true,
         preserve_full_width_slices: true,
+        unused_port_net_name: Some(&|port| format!("spare_{}", port.name())),
     };
 
     let bitblast_options = EmitOptions {
@@ -16,16 +18,102 @@ fn test_emit_options_override_one_setting() {
         ..options
     };
 
-    assert_eq!(
-        bitblast_options,
-        EmitOptions {
-            validate: false,
-            bitblast_assignments: true,
-            preserve_single_bit_slices: true,
-            preserve_full_width_slices: true,
-        }
-    );
+    assert!(!bitblast_options.validate);
+    assert!(bitblast_options.bitblast_assignments);
+    assert!(bitblast_options.preserve_single_bit_slices);
+    assert!(bitblast_options.preserve_full_width_slices);
+    assert!(bitblast_options.unused_port_net_name.is_some());
     assert!(!options.bitblast_assignments);
+}
+
+#[test]
+fn name_unused_instance_ports() {
+    let leaf = ModDef::new("Leaf");
+    leaf.set_usage(Usage::EmitNothingAndStop);
+    leaf.add_port("flag", IO::Output(1));
+    leaf.add_port("pad", IO::InOut(4));
+
+    let wrapper = ModDef::new("Wrapper");
+    for name in ["left", "right"] {
+        let inst = wrapper.instantiate(&leaf, Some(name), None);
+        inst.get_port("flag")
+            .set_metadata("alias", "status")
+            .unused();
+        let pad = inst.get_port("pad");
+        pad.slice(3, 2).unused();
+        pad.slice(1, 0).unused();
+    }
+    let top = ModDef::new("Top");
+    top.instantiate(&wrapper, Some("wrapper"), None);
+
+    let default_rtl = top.emit(EmitOptions::default());
+    assert_eq!(default_rtl.matches(".flag()").count(), 2);
+    assert_eq!(default_rtl.matches(".pad()").count(), 2);
+
+    let prefix = String::from("spare");
+    let rtl = top.emit(EmitOptions {
+        unused_port_net_name: Some(&|port| {
+            let alias: String = match port.io() {
+                IO::Output(1) => port.get_metadata("alias").unwrap().into(),
+                IO::InOut(4) => port.name().to_owned(),
+                _ => panic!("unexpected unused port"),
+            };
+            format!("{prefix}_{}_{alias}", port.inst_name().unwrap())
+        }),
+        ..Default::default()
+    });
+    for name in ["left", "right"] {
+        assert!(rtl.contains(&format!("wire spare_{name}_status;")));
+        assert!(rtl.contains(&format!("wire [3:0] spare_{name}_pad;")));
+        assert!(rtl.contains(&format!(".flag(spare_{name}_status)")));
+        assert!(rtl.contains(&format!(".pad(spare_{name}_pad)")));
+    }
+    assert_eq!(top.emit(EmitOptions::default()), default_rtl);
+}
+
+#[rstest]
+#[case::other_unused_port("duplicate")]
+#[case::parent_port("result")]
+#[case::instance("inst")]
+#[case::requested_wire("connection")]
+#[should_panic(expected = "Net name collision")]
+fn unused_port_names_must_be_unique(#[case] name: &str) {
+    let leaf = ModDef::new("Leaf");
+    leaf.set_usage(Usage::EmitNothingAndStop);
+    leaf.add_port("flag", IO::Output(1));
+    leaf.add_port("pad", IO::InOut(1));
+    leaf.add_port("data", IO::Output(1));
+    let top = ModDef::new("Top");
+    let inst = top.instantiate(&leaf, Some("inst"), None);
+    inst.get_port("flag").unused();
+    inst.get_port("pad").unused();
+    let data = inst.get_port("data");
+    data.connect(&top.add_port("result", IO::Output(1)));
+    data.specify_net_name("connection");
+    top.emit(EmitOptions {
+        unused_port_net_name: Some(&|port| {
+            if port.name() == "flag" {
+                name.to_owned()
+            } else {
+                "duplicate".to_owned()
+            }
+        }),
+        ..Default::default()
+    });
+}
+
+#[test]
+#[should_panic(expected = "Top.inst.flag is unconnected")]
+fn unused_port_namer_does_not_mask_missing_connections() {
+    let leaf = ModDef::new("Leaf");
+    leaf.set_usage(Usage::EmitNothingAndStop);
+    leaf.add_port("flag", IO::Output(1));
+    let top = ModDef::new("Top");
+    top.instantiate(&leaf, Some("inst"), None);
+    top.emit(EmitOptions {
+        unused_port_net_name: Some(&|_| panic!("missing connections are not unused ports")),
+        ..Default::default()
+    });
 }
 
 #[test]
@@ -194,6 +282,7 @@ fn test_bitblast_assignment_from_named_wire_with_nonzero_lsb() {
     assert_eq!(
         mod_def.emit(EmitOptions {
             bitblast_assignments: true,
+            unused_port_net_name: Some(&|_| panic!("partially unused port")),
             ..Default::default()
         }),
         "\

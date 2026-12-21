@@ -19,13 +19,18 @@ enum NetNameSource {
     ManuallySpecified(String),
     ModDefPort(String),
     ModInstPort((String, String)),
+    UnusedPort {
+        instance: String,
+        port: String,
+        name: String,
+    },
 }
 
 use std::fmt;
 
 /// Options controlling Verilog emission.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EmitOptions {
+#[derive(Clone, Copy)]
+pub struct EmitOptions<'a> {
     /// Validate the module definition before emitting Verilog.
     pub validate: bool,
     /// Emit each bit of a continuous assignment as a separate assignment.
@@ -34,16 +39,65 @@ pub struct EmitOptions {
     pub preserve_single_bit_slices: bool,
     /// Preserve a full-width slice such as `x[3:0]` instead of simplifying it to `x`.
     pub preserve_full_width_slices: bool,
+    /// Name a separate wire for each instance output or inout marked entirely
+    /// [unused](Port::unused). By default the connection is left open (`.pin()`).
+    /// Partially unused buses keep their usual slice connections.
+    ///
+    /// The callback must only inspect the design. Emission holds read locks.
+    /// Return a valid SystemVerilog net name unique within the parent module.
+    ///
+    /// ```
+    /// use topstitch::{EmitOptions, IO, ModDef, Usage};
+    ///
+    /// let leaf = ModDef::new("Leaf");
+    /// leaf.set_usage(Usage::EmitStubAndStop);
+    /// leaf.add_port("flag", IO::Output(1));
+    /// let top = ModDef::new("Top");
+    /// let inst = top.instantiate(&leaf, Some("u"), None);
+    /// inst.get_port("flag").unused();
+    ///
+    /// let prefix = "spare";
+    /// let options = EmitOptions {
+    ///     unused_port_net_name: Some(&|port| {
+    ///         format!("{prefix}_{}_{}", port.inst_name().unwrap(), port.name())
+    ///     }),
+    ///     ..Default::default()
+    /// };
+    /// assert!(top.emit(options).contains(".flag(spare_u_flag)"));
+    /// ```
+    pub unused_port_net_name: Option<&'a (dyn Fn(&Port) -> String + Sync)>,
 }
 
-impl Default for EmitOptions {
+impl Default for EmitOptions<'_> {
     fn default() -> Self {
         Self {
             validate: true,
             bitblast_assignments: false,
             preserve_single_bit_slices: false,
             preserve_full_width_slices: false,
+            unused_port_net_name: None,
         }
+    }
+}
+
+impl fmt::Debug for EmitOptions<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmitOptions")
+            .field("validate", &self.validate)
+            .field("bitblast_assignments", &self.bitblast_assignments)
+            .field(
+                "preserve_single_bit_slices",
+                &self.preserve_single_bit_slices,
+            )
+            .field(
+                "preserve_full_width_slices",
+                &self.preserve_full_width_slices,
+            )
+            .field(
+                "unused_port_net_name",
+                &self.unused_port_net_name.map(|_| "<callback>"),
+            )
+            .finish()
     }
 }
 
@@ -55,6 +109,7 @@ impl fmt::Display for NetNameSource {
             NetNameSource::ModInstPort((inst_name, port_name)) => {
                 write!(f, "{}_{}", inst_name, port_name)
             }
+            NetNameSource::UnusedPort { name, .. } => f.write_str(name),
         }
     }
 }
@@ -125,10 +180,16 @@ impl NetCollection {
                 if existing_source == &source {
                     existing_ref.unwrap()
                 } else {
+                    let hint = match (&source, existing_source) {
+                        (NetNameSource::UnusedPort { .. }, _)
+                        | (_, NetNameSource::UnusedPort { .. }) => {
+                            "Return a unique name from unused_port_net_name."
+                        }
+                        _ => "Use specify_net_name() to change one of the conflicting names.",
+                    };
                     panic!(
-                        "Net name collision for {source:?} and {:?}: both resolve to \"{}\". If you have used specify_net_name() on one of the ports involved, you may need to remove it or change the net name. If not, you may need to use specify_net_name() to override the net name for one of the ModInst ports involved.",
-                        existing_source,
-                        &source_entry.key()
+                        "Net name collision for {source:?} and {existing_source:?}: both resolve to \"{}\". {hint}",
+                        source_entry.key()
                     );
                 }
             }
@@ -136,7 +197,9 @@ impl NetCollection {
                 let net_name = source.to_string();
                 let data_type = file.make_bit_vector_type(width as i64, false);
                 let wire = match source {
-                    NetNameSource::ManuallySpecified(_) | NetNameSource::ModInstPort(_) => {
+                    NetNameSource::ManuallySpecified(_)
+                    | NetNameSource::ModInstPort(_)
+                    | NetNameSource::UnusedPort { .. } => {
                         file.add_wire(*module, &net_name, &data_type)
                     }
                     NetNameSource::ModDefPort(_) => {
@@ -284,8 +347,35 @@ impl ModDef {
 
                 let merged = merge_expression_sources(expression_sources);
 
-                if (merged.len() == 1) && matches!(merged[0].other, ConnectedItem::Unused(_)) {
-                    connection_expressions.push(None);
+                if let [connection] = merged.as_slice()
+                    && matches!(connection.other, ConnectedItem::Unused(_))
+                {
+                    let Some(namer) = options.unused_port_net_name else {
+                        connection_expressions.push(None);
+                        continue;
+                    };
+                    let slice = &connection.this;
+                    let name = namer(&slice.port);
+                    assert!(
+                        !name.is_empty(),
+                        "Empty net name for unused port {}.{inst_name}.{port_name}",
+                        core.name
+                    );
+                    assert!(
+                        !core.instances.contains_key(&name),
+                        "Net name collision for unused port {}.{inst_name}.{port_name} with instance {name}",
+                        core.name
+                    );
+                    let source = NetNameSource::UnusedPort {
+                        instance: inst_name.clone(),
+                        port: port_name.clone(),
+                        name,
+                    };
+                    let width = decl.io.width();
+                    let net =
+                        nets.get_logic_ref_create_if_necessary(source, width, file, &mut module);
+                    let expr = slice_net(net, width, slice.msb, slice.lsb, file, options);
+                    connection_expressions.push(Some(expr));
                     continue;
                 }
 

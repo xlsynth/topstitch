@@ -2,6 +2,7 @@
 
 use parking_lot::RwLock;
 use std::collections::HashMap;
+use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -10,14 +11,15 @@ use indexmap::map::Entry;
 use xlsynth_vast::{Expr, LiteralFormat, LogicRef, VastFile, VastFileType, VastModule};
 
 use super::net_names::NetNames;
+use crate::connection::PortSliceConnections;
 use crate::connection::connected_item::ConnectedItem;
 use crate::connection::expression_source::merge_expression_sources;
 use crate::connection::validate::check_for_gaps;
-use crate::{IO, ModDef, ModDefCore, Port, PortSlice, Usage};
+use crate::{IO, ModDef, ModDefCore, Port, PortSlice, PortSliceConnection, Usage};
 
 /// Options controlling Verilog emission.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EmitOptions {
+#[derive(Clone, Copy)]
+pub struct EmitOptions<'a> {
     /// Validate the module definition before emitting Verilog.
     pub validate: bool,
     /// Emit each bit of a continuous assignment as a separate assignment.
@@ -26,16 +28,66 @@ pub struct EmitOptions {
     pub preserve_single_bit_slices: bool,
     /// Preserve a full-width slice such as `x[3:0]` instead of simplifying it to `x`.
     pub preserve_full_width_slices: bool,
+    /// Name a separate wire for each instance output or inout marked entirely
+    /// [unused](Port::unused). By default the connection is left open (`.pin()`).
+    /// Partially unused buses keep their usual slice connections.
+    ///
+    /// The callback must only inspect the design. Emission holds read locks.
+    /// Return a valid SystemVerilog identifier unique within the parent module.
+    /// Automatically generated wire names avoid these names.
+    ///
+    /// ```
+    /// use topstitch::{EmitOptions, IO, ModDef, Usage};
+    ///
+    /// let leaf = ModDef::new("Leaf");
+    /// leaf.set_usage(Usage::EmitStubAndStop);
+    /// leaf.add_port("flag", IO::Output(1));
+    /// let top = ModDef::new("Top");
+    /// let inst = top.instantiate(&leaf, Some("u"), None);
+    /// inst.get_port("flag").unused();
+    ///
+    /// let prefix = "spare";
+    /// let options = EmitOptions {
+    ///     unused_port_net_name: Some(&|port| {
+    ///         format!("{prefix}_{}_{}", port.inst_name().unwrap(), port.name())
+    ///     }),
+    ///     ..Default::default()
+    /// };
+    /// assert!(top.emit(options).contains(".flag(spare_u_flag)"));
+    /// ```
+    pub unused_port_net_name: Option<&'a (dyn Fn(&Port) -> String + Sync)>,
 }
 
-impl Default for EmitOptions {
+impl Default for EmitOptions<'_> {
     fn default() -> Self {
         Self {
             validate: true,
             bitblast_assignments: false,
             preserve_single_bit_slices: false,
             preserve_full_width_slices: false,
+            unused_port_net_name: None,
         }
+    }
+}
+
+impl fmt::Debug for EmitOptions<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmitOptions")
+            .field("validate", &self.validate)
+            .field("bitblast_assignments", &self.bitblast_assignments)
+            .field(
+                "preserve_single_bit_slices",
+                &self.preserve_single_bit_slices,
+            )
+            .field(
+                "preserve_full_width_slices",
+                &self.preserve_full_width_slices,
+            )
+            .field(
+                "unused_port_net_name",
+                &self.unused_port_net_name.map(|_| "<callback>"),
+            )
+            .finish()
     }
 }
 
@@ -182,6 +234,26 @@ impl ModDef {
             names: NetNames::new(&core).unwrap_or_else(|err| panic!("{err}")),
         };
 
+        let mut unused_names = HashMap::new();
+        if let Some(namer) = options.unused_port_net_name {
+            // Reserve callback names before any instance can claim a generated wire name.
+            for (instance, connections) in &core.mod_inst_connections {
+                for (port, slices) in connections {
+                    let slices = slices.read();
+                    if slices.is_empty() || slices.to_unused_count() != slices.len() {
+                        continue;
+                    }
+                    let io = slices[0].this.port.io();
+                    let path = format!("{}.{instance}.{port}", core.name);
+                    let resolved = resolve_connections(&slices, &io, &path);
+                    drop(slices);
+                    let name = namer(&resolved[0].this.port);
+                    nets.names.reserve_unused(&name, &core.name, &path);
+                    unused_names.insert((instance.as_str(), port.as_str()), name);
+                }
+            }
+        }
+
         // Create module instances
         for (inst_name, inst) in core.instances.iter() {
             let core_borrowed = self.core.read();
@@ -212,26 +284,24 @@ impl ModDef {
                     }
                 };
 
-                // break into non-overlapping chunks
-                let mut non_overlapping =
-                    port_slice_connections.read().trace().make_non_overlapping();
+                if let Some(name) = unused_names.get(&(inst_name.as_str(), port_name.as_str())) {
+                    let width = decl.io.width();
+                    let net = nets.wire(
+                        WireSource::Requested(name.clone()),
+                        width,
+                        file,
+                        &mut module,
+                    );
+                    let expr = slice_net(net, width, width - 1, 0, file, options);
+                    connection_expressions.push(Some(expr));
+                    continue;
+                }
 
-                non_overlapping.retain(|c| !c.is_empty());
-                non_overlapping.sort_by_key(|c| -(c[0].this.msb as isize));
-
-                // make sure there aren't gaps between connections for this port
-                check_for_gaps(
-                    &non_overlapping,
+                let merged = resolve_connections(
+                    &port_slice_connections.read(),
                     &decl.io,
                     &format!("{}.{}.{}", core.name, inst_name, port_name),
                 );
-
-                let expression_sources = non_overlapping
-                    .iter()
-                    .map(|c| c.to_expression_source().unwrap())
-                    .collect::<Vec<_>>();
-
-                let merged = merge_expression_sources(expression_sources);
 
                 if (merged.len() == 1) && matches!(merged[0].other, ConnectedItem::Unused(_)) {
                     connection_expressions.push(None);
@@ -321,25 +391,11 @@ impl ModDef {
                 None => panic!("{}.{} is unconnected", core.name, port_name),
             };
 
-            // break into non-overlapping chunks
-            let mut non_overlapping = port_slice_connections.read().trace().make_non_overlapping();
-
-            non_overlapping.retain(|c| !c.is_empty());
-            non_overlapping.sort_by_key(|c| -(c[0].this.msb as isize));
-
-            // make sure there aren't gaps between connections for this port
-            check_for_gaps(
-                &non_overlapping,
+            let merged = resolve_connections(
+                &port_slice_connections.read(),
                 &decl.io,
                 &format!("{}.{}", core.name, port_name),
             );
-
-            let expression_sources = non_overlapping
-                .iter()
-                .map(|c| c.to_expression_source().unwrap())
-                .collect::<Vec<_>>();
-
-            let merged = merge_expression_sources(expression_sources);
 
             for expression_source in merged {
                 let other_width = match &expression_source.other {
@@ -420,6 +476,24 @@ impl ModDef {
             }
         }
     }
+}
+
+/// Checks that the port is fully connected and merges adjacent expression sources.
+fn resolve_connections(
+    connections: &PortSliceConnections,
+    io: &IO,
+    path: &str,
+) -> Vec<PortSliceConnection> {
+    let mut chunks = connections.trace().make_non_overlapping();
+    chunks.retain(|c| !c.is_empty());
+    chunks.sort_by_key(|c| -(c[0].this.msb as isize));
+    check_for_gaps(&chunks, io, path);
+    merge_expression_sources(
+        chunks
+            .iter()
+            .map(|c| c.to_expression_source().unwrap())
+            .collect(),
+    )
 }
 
 fn connected_item_to_expression(

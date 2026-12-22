@@ -397,7 +397,8 @@ impl Port {
         }
     }
 
-    pub(crate) fn inst_name(&self) -> Option<&str> {
+    /// Returns the instance name, or `None` for a module definition port.
+    pub fn inst_name(&self) -> Option<&str> {
         match self {
             Port::ModInst { hierarchy, .. } => {
                 hierarchy.last().map(|frame| frame.inst_name.as_str())

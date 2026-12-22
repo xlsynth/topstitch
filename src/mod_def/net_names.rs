@@ -70,6 +70,16 @@ impl NetNames {
         Ok(Self { used })
     }
 
+    /// Reserves the exact name returned by the unused port callback.
+    pub(super) fn reserve_unused(&mut self, name: &str, module: &str, port: &str) {
+        check_identifier(name, "unused port net name", module)
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(
+            self.used.insert(name.to_owned()),
+            "Net name collision for unused port {port}: {name} is already in use"
+        );
+    }
+
     /// Reserves a generated name, returning an alternative if the base is occupied or a keyword.
     pub(super) fn reserve_generated(&mut self, base: &str) -> Option<String> {
         if !xlsynth_vast::is_system_verilog_keyword(base) && self.used.insert(base.to_owned()) {

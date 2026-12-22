@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use super::ModDefCore;
+use crate::port::PortType;
 
 /// Checks the spelling of a user-supplied name that will appear in emitted RTL.
 pub(crate) fn check_identifier(name: &str, role: &str, module: &str) -> Result<(), String> {
@@ -24,7 +25,7 @@ pub(crate) fn check_identifier(name: &str, role: &str, module: &str) -> Result<(
     Ok(())
 }
 
-/// SV ports, instances, and explicitly named wires own their names before generated wires.
+/// Names reserved by declarations and unqualified enum casts in one module.
 pub(super) struct NetNames {
     used: HashSet<String>,
 }
@@ -49,6 +50,24 @@ impl NetNames {
                 ));
             }
         }
+        // Multiple inputs may use the same type, but a local declaration would hide it.
+        let mut cast_types = HashSet::new();
+        for (instance, child) in &core.instances {
+            for (port, decl) in &child.read().ports {
+                if let PortType::EnumInputCast(ty) = &decl.ty
+                    && !ty.contains("::")
+                {
+                    if used.contains(ty) {
+                        return Err(format!(
+                            "Name collision in module {}: a local declaration shadows unqualified enum type {ty} used by {instance}.{port}.",
+                            core.name
+                        ));
+                    }
+                    cast_types.insert(ty.clone());
+                }
+            }
+        }
+        used.extend(cast_types);
         Ok(Self { used })
     }
 

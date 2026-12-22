@@ -109,6 +109,9 @@ impl ModDef {
     /// Emitted names, including references to external modules and their ports, must
     /// match `[A-Za-z_][A-Za-z0-9_]*` and cannot be SystemVerilog keywords.
     /// An imported black box may use escaped identifiers internally.
+    ///
+    /// Ports, instances, and explicitly named wires must not shadow unqualified
+    /// enum types used in casts on child inputs. Generated wires avoid these names.
     pub fn emit(&self, options: EmitOptions) -> String {
         self.check_emission_names()
             .unwrap_or_else(|e| panic!("{e}"));

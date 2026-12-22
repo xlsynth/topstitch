@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 
 use super::ModDefCore;
-use crate::port::PortType;
 
 /// Checks the spelling of a user-supplied name that will appear in emitted RTL.
 pub(crate) fn check_identifier(name: &str, role: &str, module: &str) -> Result<(), String> {
@@ -54,7 +53,7 @@ impl NetNames {
         let mut cast_types = HashSet::new();
         for (instance, child) in &core.instances {
             for (port, decl) in &child.read().ports {
-                if let PortType::EnumInputCast(ty) = &decl.ty
+                if let Some(ty) = &decl.sv_enum_input_cast
                     && !ty.contains("::")
                 {
                     if used.contains(ty) {

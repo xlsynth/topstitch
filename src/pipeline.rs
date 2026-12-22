@@ -12,7 +12,7 @@ pub struct PipelineConfig {
     /// Interface pipelines append the function name, so `align` becomes
     /// `align_data` for function `data`, even for a one-signal interface.
     /// Crossovers use the function on the calling interface. `None` uses automatic naming.
-    pub inst_name: Option<String>,
+    pub name: Option<String>,
 }
 
 impl Default for PipelineConfig {
@@ -20,21 +20,27 @@ impl Default for PipelineConfig {
         PipelineConfig {
             clk: "clk".to_string(),
             depth: 0,
-            inst_name: None,
+            name: None,
         }
     }
 }
 
 impl PipelineConfig {
-    /// Expand an interface pipeline prefix for one function.
-    pub(crate) fn for_function(&self, function: &str) -> Self {
+    /// Returns a copy with the given [`name`](Self::name) for a port or prefix for an interface.
+    #[must_use]
+    pub fn named(&self, name: impl Into<String>) -> Self {
         Self {
             clk: self.clk.clone(),
             depth: self.depth,
-            inst_name: self
-                .inst_name
-                .as_ref()
-                .map(|prefix| format!("{prefix}_{function}")),
+            name: Some(name.into()),
+        }
+    }
+
+    /// Expand an interface pipeline prefix for one function.
+    pub(crate) fn for_function(&self, function: &str) -> Self {
+        match &self.name {
+            Some(prefix) => self.named(format!("{prefix}_{function}")),
+            None => self.clone(),
         }
     }
 
@@ -72,7 +78,7 @@ impl PipelineConfig {
 impl ModDef {
     /// Resolve an exact instance name or allocate one that avoids occupied declarations and the clock.
     pub(crate) fn resolve_pipeline_instance_name(&self, pipeline: &PipelineConfig) -> String {
-        if let Some(inst_name) = pipeline.inst_name.as_ref() {
+        if let Some(inst_name) = pipeline.name.as_ref() {
             // Explicit name provided: validate uniqueness
             let core = self.core.read();
             assert!(

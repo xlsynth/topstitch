@@ -44,7 +44,7 @@ fn test_pipeline() {
         PipelineConfig {
             clk: "clk_existing".to_string(),
             depth: 0xcd,
-            inst_name: Some("a_to_b_pipeline".to_string()),
+            name: Some("a_to_b_pipeline".to_string()),
         },
     );
 
@@ -53,7 +53,7 @@ fn test_pipeline() {
         PipelineConfig {
             clk: "clk_new".to_string(),
             depth: 0xff,
-            inst_name: None,
+            name: None,
         },
     );
 
@@ -225,7 +225,7 @@ fn test_intf_connect_pipeline_except() {
         PipelineConfig {
             clk: "clk".to_string(),
             depth: 0xcd,
-            inst_name: Some("align".into()),
+            name: Some("align".into()),
         },
         Some(&["valid"]),
     );
@@ -390,7 +390,7 @@ fn test_crossover_pipeline_except() {
         PipelineConfig {
             clk: "clk".to_string(),
             depth: 0xcd,
-            inst_name: Some("align".into()),
+            name: Some("align".into()),
         },
         Some(&["b_tx"]),
     );
@@ -514,7 +514,7 @@ fn test_intf_feedthrough_pipeline() {
         PipelineConfig {
             clk: "clk".to_string(),
             depth: 0xab,
-            inst_name: Some("align".into()),
+            name: Some("align".into()),
         },
     );
 
@@ -624,7 +624,7 @@ fn test_intf_connect_through_generic() {
         Some(PipelineConfig {
             clk: "clk".to_string(),
             depth,
-            inst_name: Some("align".into()),
+            name: Some("align".into()),
         })
     };
 
@@ -776,7 +776,7 @@ fn test_intf_crossover_through_pipeline() {
         Some(PipelineConfig {
             clk: "clk".to_string(),
             depth,
-            inst_name: Some("align".into()),
+            name: Some("align".into()),
         })
     };
 
@@ -907,13 +907,12 @@ endmodule
 
 #[test]
 fn test_intf_pipeline_prefix_on_matched_functions() {
-    for functions in [&["data"][..], &["data", "valid"][..]] {
+    let pipeline = PipelineConfig {
+        depth: 2,
+        ..Default::default()
+    };
+    for (prefix, functions) in [("align", &["data"][..]), ("delay", &["data", "valid"][..])] {
         let top = ModDef::new("Top");
-        let pipeline = PipelineConfig {
-            depth: 2,
-            inst_name: Some("align".into()),
-            ..Default::default()
-        };
         for name in functions {
             top.add_port(format!("a_{name}"), IO::Input(1));
             top.add_port(format!("b_{name}"), IO::Output(1));
@@ -921,11 +920,11 @@ fn test_intf_pipeline_prefix_on_matched_functions() {
         top.add_port("a_extra", IO::Input(1)).unused();
         let a = top.def_intf_from_prefix("a", "a_");
         let b = top.def_intf_from_prefix("b", "b_");
-        a.connect_pipeline(&b, pipeline, true);
+        a.connect_pipeline(&b, pipeline.named(prefix), true);
 
         let verilog = top.emit(EmitOptions::default());
         for name in functions {
-            assert!(verilog.contains(&format!(") align_{name} (")));
+            assert!(verilog.contains(&format!(") {prefix}_{name} (")));
         }
         assert_eq!(top.get_instances().len(), functions.len());
     }
@@ -941,7 +940,7 @@ fn explicit_pipeline_name_conflicts_with_its_clock(#[case] interface: bool, #[ca
     let pipeline = PipelineConfig {
         clk: "align_data".into(),
         depth: 1,
-        inst_name: Some(name.into()),
+        name: Some(name.into()),
     };
 
     let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

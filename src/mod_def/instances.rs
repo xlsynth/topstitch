@@ -48,9 +48,9 @@ impl ModDef {
     /// It will not automatically connect the `clk` port on this module
     /// instance to the `clk` port on any other module instances.
     ///
-    /// It's OK if some or all of the `autoconnect` names do not exist in
-    /// the parent module and/or instantiated module; TopStitch will not panic
-    /// in this case.
+    /// Names missing from the instance are skipped. If a matching parent port
+    /// does not exist, it is created with the child's direction, width, and packed
+    /// layout. An existing parent port keeps its own declaration.
     pub fn instantiate(
         &self,
         moddef: &ModDef,
@@ -84,6 +84,11 @@ impl ModDef {
             if inner.instances.contains_key(name) {
                 panic!("Instance {}.{} already exists", inner.name, name);
             }
+            assert!(
+                !inner.ports.contains_key(name) && !inner.specified_net_names.contains(name),
+                "Name collision in module {}: instance {name} conflicts with a port or explicitly named net.",
+                inner.name
+            );
             inner
                 .instances
                 .insert(name.to_string(), moddef.core.clone());
@@ -101,11 +106,11 @@ impl ModDef {
         if let Some(port_names) = autoconnect {
             for &port_name in port_names {
                 // Check if the instantiated module has this port
-                if let Some(io) = moddef.core.read().ports.get(port_name) {
+                if let Some(decl) = moddef.core.read().ports.get(port_name) {
                     {
                         let mut inner = self.core.write();
                         if !inner.ports.contains_key(port_name) {
-                            inner.ports.insert(port_name.to_string(), io.clone());
+                            inner.insert_port(port_name, decl.for_copy());
                         }
                     }
 

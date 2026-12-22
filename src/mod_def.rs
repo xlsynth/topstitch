@@ -25,6 +25,7 @@ pub use emit::EmitOptions;
 mod feedthrough;
 mod instances;
 mod intf;
+pub(crate) mod net_names;
 mod parameterize;
 mod placement;
 pub use parameterize::ParameterValue;
@@ -104,7 +105,6 @@ impl ModDef {
             core: Arc::new(RwLock::new(ModDefCore {
                 name: name.as_ref().to_string(),
                 ports: IndexMap::new(),
-                enum_ports: IndexMap::new(),
                 interfaces: IndexMap::new(),
                 instances: IndexMap::new(),
                 usage: Default::default(),

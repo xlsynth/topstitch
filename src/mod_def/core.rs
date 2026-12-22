@@ -12,7 +12,8 @@ use crate::mod_def::parameterize::ImportContext;
 use crate::mod_def::tracks::{TrackDefinitions, TrackOccupancies};
 
 use crate::connection::PortSliceConnections;
-use crate::{IO, Metadata, Usage};
+use crate::port::PortDecl;
+use crate::{Metadata, Usage};
 
 /// A path in one definition’s floorplan. Each placement is relative to the target’s immediate parent.
 #[derive(Default)]
@@ -31,7 +32,7 @@ type MaxDistanceMap = IndexMap<String, Vec<Option<i64>>>;
 /// this struct.
 pub struct ModDefCore {
     pub(crate) name: String,
-    pub(crate) ports: IndexMap<String, IO>,
+    pub(crate) ports: IndexMap<String, PortDecl>,
     pub(crate) interfaces: IndexMap<String, IndexMap<String, (String, usize, usize)>>,
     pub(crate) instances: IndexMap<String, Arc<RwLock<ModDefCore>>>,
     pub(crate) usage: Usage,
@@ -41,7 +42,6 @@ pub struct ModDefCore {
     pub(crate) mod_inst_connections:
         IndexMap<String, IndexMap<String, Arc<RwLock<PortSliceConnections>>>>,
     pub(crate) mod_def_connections: IndexMap<String, Arc<RwLock<PortSliceConnections>>>,
-    pub(crate) enum_ports: IndexMap<String, String>,
     pub(crate) mod_def_metadata: Metadata,
     pub(crate) mod_def_port_metadata: HashMap<String, Metadata>,
     pub(crate) mod_def_intf_metadata: HashMap<String, Metadata>,
@@ -66,6 +66,15 @@ pub struct ModDefCore {
 }
 
 impl ModDefCore {
+    /// Reject a port or explicitly named net that conflicts with an instance.
+    pub(crate) fn check_instance_name_collision(&self, name: &str) {
+        assert!(
+            !self.instances.contains_key(name),
+            "Name collision in module {}: port or net {name} conflicts with a module instance.",
+            self.name
+        );
+    }
+
     pub fn get_physical_pin(&self, port_name: &str, bit: usize) -> PhysicalPin {
         let pins = self.physical_pins.get(port_name).unwrap_or_else(|| {
             panic!(

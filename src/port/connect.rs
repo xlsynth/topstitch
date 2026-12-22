@@ -4,6 +4,10 @@ use crate::{ConvertibleToPortSlice, ConvertibleToPortSliceVec, ModInst, Pipeline
 
 impl Port {
     /// Connects this port to a net with a specific name.
+    ///
+    /// The requested name takes precedence over generated wire names and must be distinct
+    /// from ports, instances and other explicitly named wires in the containing module.
+    /// Panics if the name does not meet the identifier rules of [`crate::ModDef::emit`].
     pub fn specify_net_name(&self, net: &str) {
         self.to_port_slice().specify_net_name(net);
     }
@@ -36,26 +40,31 @@ impl Port {
     }
 
     /// Punches a sequence of feedthroughs through the specified module
-    /// instances to connect this port to another port or port slice.
+    /// instances to connect this port to another port or port slice. Each hop retains this port's packed layout.
     pub fn connect_through<T: ConvertibleToPortSlice>(
         &self,
         other: &T,
         through: &[&ModInst],
         prefix: impl AsRef<str>,
     ) {
-        self.to_port_slice().connect_through(other, through, prefix);
+        let hops: Vec<_> = through.iter().map(|&inst| (inst, None)).collect();
+        self.connect_through_generic(other, &hops, prefix);
     }
 
     /// Punches a sequence of feedthroughs through the specified module
     /// instances to connect this port to another port or port slice, with
-    /// optional pipelining for each connection.
+    /// optional pipelining for each connection. Each hop retains this port's packed layout.
     pub fn connect_through_generic<T: ConvertibleToPortSlice>(
         &self,
         other: &T,
         through: &[(&ModInst, Option<PipelineConfig>)],
         prefix: impl AsRef<str>,
     ) {
-        self.to_port_slice()
-            .connect_through_generic(other, through, prefix);
+        self.to_port_slice().connect_through_with_decl(
+            other,
+            through,
+            prefix,
+            self.decl_for_copy(),
+        );
     }
 }

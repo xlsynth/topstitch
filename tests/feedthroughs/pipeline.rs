@@ -917,19 +917,11 @@ fn test_intf_pipeline_prefix_on_matched_functions() {
 }
 
 #[rstest::rstest]
-#[case::port("port", "pipeline_conn_0")]
-#[case::escaped_port("port", "\\pipeline_conn_0 ")]
-#[case::wire("wire", "pipeline_conn_0")]
-#[case::escaped_wire("wire", "\\pipeline_conn_0\t")]
-#[case::clock("clock", "pipeline_conn_0")]
-#[case::escaped_clock("clock", "\\pipeline_conn_0 ")]
-#[case::instance("instance", "pipeline_conn_0")]
-#[case::escaped_instance("instance", "\\pipeline_conn_0 ")]
 fn automatic_pipeline_name_skips_occupied_identifiers(
-    #[case] declaration: &str,
-    #[case] occupied: &str,
+    #[values("port", "wire", "clock", "instance")] declaration: &str,
     #[values(false, true)] interface: bool,
 ) {
+    let occupied = "pipeline_conn_0";
     let top = ModDef::new("Top");
     let source = ModDef::new("Source");
     source.add_port("a_data", IO::Output(1));

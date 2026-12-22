@@ -87,27 +87,14 @@ impl ModDef {
             let mut core = self.core.write();
             loop {
                 let name = format!("pipeline_conn_{}", core.pipeline_counter.next().unwrap());
-                let occupied = core
-                    .instances
-                    .keys()
-                    .chain(core.ports.keys())
-                    .chain(core.specified_net_names.iter())
-                    .any(|declaration| sv_identifier(declaration) == name);
-                if !occupied && sv_identifier(&pipeline.clk) != name {
+                let occupied = core.instances.contains_key(&name)
+                    || core.ports.contains_key(&name)
+                    || core.specified_net_names.contains(&name)
+                    || name == pipeline.clk;
+                if !occupied {
                     break name;
                 }
             }
         }
-    }
-}
-
-/// Return the identifier represented by a simple or escaped SystemVerilog name.
-fn sv_identifier(name: &str) -> &str {
-    match name.strip_prefix('\\') {
-        Some(escaped) => escaped
-            .split(|ch: char| ch.is_ascii_whitespace())
-            .next()
-            .unwrap_or_default(),
-        None => name,
     }
 }

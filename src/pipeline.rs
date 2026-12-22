@@ -81,6 +81,11 @@ impl ModDef {
                 inst_name,
                 core.name
             );
+            assert!(
+                inst_name != &pipeline.clk,
+                "Name collision in module {}: pipeline instance {inst_name} conflicts with its clock port.",
+                core.name
+            );
             inst_name.clone()
         } else {
             // Otherwise generate a unique name using the module-local counter

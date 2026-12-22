@@ -932,6 +932,37 @@ fn test_intf_pipeline_prefix_on_matched_functions() {
 }
 
 #[rstest::rstest]
+#[case::port(false, "align_data")]
+#[case::interface(true, "align")]
+fn explicit_pipeline_name_conflicts_with_its_clock(#[case] interface: bool, #[case] name: &str) {
+    let top = ModDef::new("Top");
+    let input = top.add_port("a_data", IO::Input(1));
+    let output = top.add_port("b_data", IO::Output(1));
+    let pipeline = PipelineConfig {
+        clk: "align_data".into(),
+        depth: 1,
+        inst_name: Some(name.into()),
+    };
+
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if interface {
+            let a = top.def_intf_from_prefix("a", "a_");
+            let b = top.def_intf_from_prefix("b", "b_");
+            a.connect_pipeline(&b, pipeline, false);
+        } else {
+            input.connect_pipeline(&output, pipeline);
+        }
+    }))
+    .expect_err("expected a pipeline clock name collision");
+    let message = error.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("pipeline instance align_data conflicts with its clock port"),
+        "{message}"
+    );
+    assert!(top.get_instances().is_empty());
+}
+
+#[rstest::rstest]
 fn automatic_pipeline_name_skips_occupied_identifiers(
     #[values("port", "wire", "clock", "instance")] declaration: &str,
     #[values(false, true)] interface: bool,

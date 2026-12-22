@@ -189,3 +189,75 @@ fn stub_and_original_use_the_same_enum_input_cast() {
     let wrapper = top.wrap(None, None).emit(EmitOptions::default());
     assert!(wrapper.contains(".mode(mode)"), "{wrapper}");
 }
+
+const MODE_SINK: &str = "
+    typedef enum logic { Idle, Run } mode_t;
+    module Sink(input mode_t mode); endmodule
+";
+
+#[rstest::rstest]
+#[case::unqualified(MODE_SINK, "mode_t", "mode_t__1")]
+#[case::qualified(
+    "package p; typedef enum logic { Idle, Run } mode_t; endpackage
+     module Sink(input p::mode_t mode); endmodule",
+    "p::mode_t",
+    "mode_t"
+)]
+fn generated_wire_respects_enum_cast_scope(
+    #[case] rtl: &str,
+    #[case] ty: &str,
+    #[case] wire: &str,
+) {
+    let source = ModDef::new("Source");
+    source.add_port("t", IO::Output(1)).tieoff(0);
+    let sink = ModDef::from_verilog("Sink", rtl).unwrap();
+    let top = ModDef::new("Top");
+    let output = top.instantiate(&source, Some("mode"), None).get_port("t");
+    for name in ["left", "right"] {
+        top.instantiate(&sink, Some(name), None)
+            .get_port("mode")
+            .connect(&output);
+    }
+
+    let sv = top.emit(EmitOptions::default());
+    assert!(sv.contains(&format!(".t({wire})")), "{sv}");
+    let cast = format!(".mode({ty}'({wire}))");
+    assert_eq!(sv.matches(&cast).count(), 2, "{sv}");
+    super::strict_module_from_text("Top", format!("{rtl}\n{sv}"));
+}
+
+#[rstest::rstest]
+#[should_panic(expected = "unqualified enum type mode_t")]
+fn fixed_names_cannot_shadow_enum_casts(
+    #[values("port", "instance", "wire")] kind: &str,
+    #[values(false, true)] sink_first: bool,
+) {
+    let sink = ModDef::from_verilog("Sink", MODE_SINK).unwrap();
+    let top = ModDef::new("Top");
+    let add_sink = || {
+        top.instantiate(&sink, None, None)
+            .get_port("mode")
+            .tieoff(0)
+    };
+    if sink_first {
+        add_sink();
+    }
+    match kind {
+        "port" => top.add_port("mode_t", IO::Input(1)).unused(),
+        "instance" => {
+            top.instantiate(&ModDef::new("Leaf"), Some("mode_t"), None);
+        }
+        "wire" => {
+            let source = ModDef::new("Source");
+            source.add_port("q", IO::Output(1)).tieoff(0);
+            let q = top.instantiate(&source, None, None).get_port("q");
+            q.export_as("out");
+            q.specify_net_name("mode_t");
+        }
+        _ => unreachable!(),
+    }
+    if !sink_first {
+        add_sink();
+    }
+    top.emit(EmitOptions::default());
+}

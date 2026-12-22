@@ -118,7 +118,7 @@ fn rejects_names_that_cannot_be_instantiated_verbatim() {
     let error = ModDef::from_block_ir("always", "package p\ntop block always() {}")
         .err()
         .unwrap();
-    assert!(format!("{error:#}").contains("not a simple SystemVerilog identifier"));
+    assert!(format!("{error:#}").contains("reserved SystemVerilog keyword"));
 }
 
 #[test]

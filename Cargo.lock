@@ -1774,8 +1774,7 @@ dependencies = [
  "tempfile",
  "toml 0.5.11",
  "xlsynth-pir",
- "xlsynth-vast 0.79.0",
- "xlsynth-vast 0.84.0",
+ "xlsynth-vast",
 ]
 
 [[package]]
@@ -2025,9 +2024,9 @@ dependencies = [
 
 [[package]]
 name = "xlsynth"
-version = "0.79.0"
+version = "0.84.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fcd86ba7b22039511bc834f8f94b26c5d74bd42fb639801732869b98387e316f"
+checksum = "bab47d30ccee1d7b01be942ba0d7977324505833c71e0f90a596852b108cbf5a"
 dependencies = [
  "cc",
  "libc",
@@ -2040,14 +2039,14 @@ dependencies = [
  "thiserror 2.0.21",
  "toml 0.8.23",
  "xlsynth-sys",
- "xlsynth-vast 0.79.0",
+ "xlsynth-vast",
 ]
 
 [[package]]
 name = "xlsynth-ir-value"
-version = "0.79.0"
+version = "0.84.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51417f005633b542f6d5ebd3ef7fa389fc2c873106ff74dfb701d7351d2bebac"
+checksum = "26a07db6c7cc8e0f2834deeac6a53cb014f48787d6c310ce3edd741b247042e1"
 dependencies = [
  "num-bigint",
  "serde_json",
@@ -2056,9 +2055,9 @@ dependencies = [
 
 [[package]]
 name = "xlsynth-pir"
-version = "0.79.0"
+version = "0.84.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "788f1f3859083014e3399195020e36d8fa24540216e44047d8ab1012be5a79d6"
+checksum = "abc470912bde3470aa2935c8bb52648d924f46cb8683d2f22a407b57d4d3b358"
 dependencies = [
  "bitvec",
  "blake3",
@@ -2078,9 +2077,9 @@ dependencies = [
 
 [[package]]
 name = "xlsynth-sys"
-version = "0.79.0"
+version = "0.84.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da11e371df3274382e31bf58d4aec56bc79d96b7aedad12ea910f10e52ff98e5"
+checksum = "f61e4646b96f8646c51554c6a72cf3062d881fdba1d13d4708928244a71b7052"
 dependencies = [
  "flate2",
  "libc",
@@ -2088,15 +2087,6 @@ dependencies = [
  "tar",
  "toml 0.8.23",
  "ureq",
-]
-
-[[package]]
-name = "xlsynth-vast"
-version = "0.79.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47ec2035b550cbb67461dbf6c5e1dbe6a2199cff8df64ba236b51da3d56968e9"
-dependencies = [
- "num-bigint",
 ]
 
 [[package]]

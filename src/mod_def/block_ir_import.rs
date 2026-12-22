@@ -8,6 +8,7 @@ use xlsynth_pir::ir::{
 };
 use xlsynth_pir::ir_parser::Parser;
 
+use super::net_names::check_identifier;
 use super::{ModDef, ModuleOrigin};
 use crate::{IO, Usage};
 
@@ -235,7 +236,9 @@ impl ModDef {
     /// Creates an unfrozen module with the block's directly wireable interface.
     fn import_block_interface(block: &Block) -> Result<Self> {
         let name = &block.name;
-        check_sv_name(name).with_context(|| format!("cannot instantiate XLS block '{name}'"))?;
+        check_identifier(name, "module name", name)
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("cannot instantiate XLS block '{name}'"))?;
         let module = Self::new(name);
         for port in &block.ports {
             let (port_name, io) = match port {
@@ -243,7 +246,8 @@ impl ModDef {
                 BlockPort::Input(n) => (block.port_name(*n), IO::Input(port_width(block, *n)?)),
                 BlockPort::Output(n) => (block.port_name(*n), IO::Output(port_width(block, *n)?)),
             };
-            check_sv_name(port_name)
+            check_identifier(port_name, "port name", name)
+                .map_err(anyhow::Error::msg)
                 .with_context(|| format!("cannot connect XLS port '{name}.{port_name}'"))?;
             module.add_port(port_name, io);
         }
@@ -280,18 +284,4 @@ fn port_width(block: &Block, node: NodeRef) -> Result<usize> {
         bail!("{}.{name}: unsupported SV type override '{ty}'", block.name);
     }
     Ok(*width)
-}
-
-/// TopStitch references external identifiers verbatim when emitting instances.
-fn check_sv_name(name: &str) -> Result<()> {
-    let mut bytes = name.bytes();
-    ensure!(
-        bytes
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-            && bytes.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$'))
-            && !block_ir_vast::is_system_verilog_keyword(name),
-        "'{name}' is not a simple SystemVerilog identifier"
-    );
-    Ok(())
 }

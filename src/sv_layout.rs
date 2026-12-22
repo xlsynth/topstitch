@@ -7,14 +7,12 @@ use crate::{DataType, EnumValue, PackedLayout};
 use slang_rs::Type;
 
 impl DataType {
-    /// Takes ownership of a resolved SystemVerilog type and retains its wiring
-    /// layout and enum encodings. A live package lookup can supply the type
-    /// with `package.ty(name)?.into_owned()`.
-    pub fn from_sv_type(ty: Type) -> Self {
+    /// Extracts a wiring shape only when the resolved type has a packed width.
+    pub(crate) fn from_sv_type(ty: Type) -> Self {
         let width = ty.width().ok();
         Self {
             width,
-            shape: wiring_shape(ty, width),
+            shape: width.and_then(|width| wiring_shape(ty, width)),
         }
     }
 }
@@ -53,13 +51,14 @@ impl PackedLayout {
             Type::Integral { .. } => None,
         };
         DataType::from_sv_type(ty.clone())
-            .layout_with_label(name.unwrap_or("<anonymous>"))
+            .shape
+            .map(|shape| Self::from_shape(name.unwrap_or("<anonymous>"), shape))
             .ok_or("expected a SystemVerilog packed struct, array, or enum")
     }
 }
 
-/// Builds the packed shape, retaining element enumerators even for unpacked enum arrays.
-fn wiring_shape(ty: Type, width: Option<usize>) -> Option<Arc<Shape>> {
+/// Builds the selectable shape of a packed type, leaving plain scalars unshaped.
+fn wiring_shape(ty: Type, width: usize) -> Option<Arc<Shape>> {
     let (mut shape, dims) = match ty {
         Type::Enum {
             variants,
@@ -72,9 +71,6 @@ fn wiring_shape(ty: Type, width: Option<usize>) -> Option<Arc<Shape>> {
                 .map(|v| (v.name, EnumValue { integer: v.value }))
                 .collect();
             let shape = Shape::enumeration(base_type.width().expect("enum base width"), members);
-            if width.is_none() {
-                return Some(shape);
-            }
             (shape, packed_dimensions)
         }
         Type::Struct {
@@ -82,7 +78,7 @@ fn wiring_shape(ty: Type, width: Option<usize>) -> Option<Arc<Shape>> {
             fields,
             packed_dimensions,
             ..
-        } if width.is_some() => {
+        } => {
             let shape = Shape::structure(fields.into_iter().map(|field| {
                 let member = DataType::from_sv_type(field.ty);
                 let shape = member
@@ -101,7 +97,6 @@ fn wiring_shape(ty: Type, width: Option<usize>) -> Option<Arc<Shape>> {
         | Type::Union {
             packed_dimensions, ..
         } => {
-            let width = width?;
             if packed_dimensions.is_empty() {
                 return None;
             }

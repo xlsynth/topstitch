@@ -2,62 +2,29 @@
 
 use std::sync::Arc;
 
-use indexmap::IndexMap;
-
 use crate::packed::Shape;
-use crate::{EnumValue, PackedLayout};
 
-/// The width, selectable wiring layout, and enum members of a hardware value.
-/// Equality compares these properties. For example, two scalar typedefs
-/// can compare equal even when their names or signedness differ.
-#[derive(Debug, Clone, PartialEq)]
-pub struct DataType {
+/// The packed width and optional wiring shape of an imported hardware type.
+#[derive(Debug, PartialEq)]
+pub(crate) struct DataType {
     pub(crate) width: Option<usize>,
-    /// For an unpacked array of enums, keeps its element enum for member lookup.
     pub(crate) shape: Option<Arc<Shape>>,
-}
-
-impl DataType {
-    /// Returns the packed width in bits, or an error for a nonnumeric type.
-    pub fn width(&self) -> Result<usize, &'static str> {
-        self.width.ok_or("Type is not numeric")
-    }
-
-    /// Returns the layout of a packed struct, array, or enum. Layouts from the
-    /// same descriptor share a root for [`PackedLayout::range_in`].
-    pub fn packed_layout(&self) -> Option<PackedLayout> {
-        self.layout_with_label("value")
-    }
-
-    /// Returns enum members in declaration order, including those of an array's element enum.
-    pub fn enum_members(&self) -> Option<&IndexMap<String, EnumValue>> {
-        self.shape.as_ref()?.enum_members()
-    }
-
-    /// Uses the caller's label for layout diagnostics.
-    pub(crate) fn layout_with_label(&self, label: &str) -> Option<PackedLayout> {
-        self.width?;
-        self.shape
-            .as_ref()
-            .map(|shape| PackedLayout::from_shape(label, shape.clone()))
-    }
-}
-
-#[cfg(test)]
-impl From<&PackedLayout> for DataType {
-    /// Shares the selected wiring shape, which can outlive the original layout.
-    fn from(layout: &PackedLayout) -> Self {
-        Self {
-            width: Some(layout.width()),
-            shape: layout.shape.retained(),
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PackageLookup, ParserConfig, Source, VerilogLibrary};
+    use crate::{PackageLookup, PackedLayout, ParserConfig, Source, VerilogLibrary};
+
+    impl From<&PackedLayout> for DataType {
+        /// Describes a native layout for comparison with an imported type.
+        fn from(layout: &PackedLayout) -> Self {
+            Self {
+                width: Some(layout.width()),
+                shape: layout.shape.retained(),
+            }
+        }
+    }
 
     #[test]
     fn native_layouts_match_imported_type_descriptions() {

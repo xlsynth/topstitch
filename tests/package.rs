@@ -73,8 +73,8 @@ fn test_extract_packages_with_typedefs() {
     let pkg = &pkgs["my_pkg"];
     let ty = pkg.ty("my_enum_t").unwrap();
     assert_eq!(u8::try_from(ty.enum_member("Green").unwrap()).unwrap(), 0);
-    let dtype = DataType::from_sv_type(ty.into_owned());
-    let members = dtype.enum_members().unwrap();
+    let colors = PackedLayout::from_sv_type(&ty).unwrap();
+    let members = colors.enum_members().unwrap();
     let ordered: Vec<_> = members
         .iter()
         .map(|(name, value)| (name.as_str(), u8::try_from(value).unwrap()))
@@ -171,8 +171,8 @@ fn enum_values_preserve_width_signedness_and_four_state_bits() {
     );
     let package = &packages["p"];
     let ty = package.ty("code_t").unwrap();
-    let dtype = DataType::from_sv_type(ty.clone().into_owned());
-    let members = dtype.enum_members().unwrap();
+    let code = PackedLayout::from_sv_type(&ty).unwrap();
+    let members = code.enum_members().unwrap();
 
     let negative = &members["Negative"];
     assert!(negative.is_signed());
@@ -311,9 +311,8 @@ fn enum_arrays_share_their_element_constants() {
          endpackage",
     );
     let p = &packages["lanes"];
-    let unpacked = DataType::from_sv_type(p.ty("unpacked_pair").unwrap().into_owned());
-    assert!(unpacked.packed_layout().is_none());
-    assert_eq!(u8::try_from(&unpacked.enum_members().unwrap()["D"]), Ok(4));
+    let unpacked = p.ty("unpacked_pair").unwrap();
+    assert!(PackedLayout::from_sv_type(&unpacked).is_err());
     let modes = layout(p, "packed_pair");
     assert_eq!(modes.element(0).width(), 3);
     assert_eq!(modes.element(1).enum_members(), modes.enum_members());
@@ -405,9 +404,7 @@ fn rejects_invalid_bit_ranges(#[case] msb: usize, #[case] lsb: usize) {
 
 #[test]
 fn nested_ranges_use_the_requested_occurrence() {
-    let p = palette();
-    let dtype = DataType::from_sv_type(p.ty("packet").unwrap().into_owned());
-    let packet = dtype.packed_layout().unwrap();
+    let packet = layout(&palette(), "packet");
     let front = packet.field("front");
     let green = front.field("ink").field("green");
     let parent = green.range_in_parent();
@@ -418,10 +415,9 @@ fn nested_ranges_use_the_requested_occurrence() {
     assert_eq!(green.range_in(&green), BitRange::new(4, 0));
     assert_eq!(packet.range_in_root(), BitRange::new(49, 0));
 
-    let fields = dtype.packed_layout().unwrap().fields();
-    drop(dtype);
-    drop(p);
-    let again = fields
+    let again = packet
+        .clone()
+        .fields()
         .into_iter()
         .find(|(name, _)| name.as_ref() == "front")
         .unwrap()

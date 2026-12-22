@@ -276,6 +276,21 @@ impl PackedView {
         self.shape.enum_members()
     }
 
+    /// Ties off the selected enum to the named member's exact bit pattern.
+    /// For arrays, select an [element](Self::element) first.
+    ///
+    /// Panics if the selection is not a single enum, the member is missing,
+    /// or its encoding contains X or Z bits.
+    pub fn tieoff_enum(&self, name: &str) {
+        let value = self.shape.enum_member(self.slice.port.name(), name);
+        assert!(
+            !value.has_unknown(),
+            "Cannot tie off {} to {name}: the encoding contains X or Z bits",
+            self.slice.debug_string()
+        );
+        self.slice.tieoff(value.bits().clone());
+    }
+
     /// Selects the wires corresponding to a direct struct member.
     pub fn field(&self, name: &str) -> Self {
         self.select(Select::Field(name))
@@ -429,6 +444,24 @@ impl Port {
             slice: self.to_port_slice(),
             shape: self.decl_for_copy().shape?,
         })
+    }
+
+    /// Ties off an enum port by member name. For a field or array element,
+    /// use [`PackedView::tieoff_enum`].
+    ///
+    /// Panics if the port is not a single enum, the member is missing,
+    /// or its encoding contains X or Z bits.
+    ///
+    /// ```
+    /// use topstitch::{ModDef, PackedLayout};
+    ///
+    /// let mode = PackedLayout::enumeration("Mode", 2, [("Idle", 0), ("Busy", 2)]);
+    /// let top = ModDef::new("Top");
+    /// let status = top.add_port("status", mode.output());
+    /// status.tieoff_enum("Busy");
+    /// ```
+    pub fn tieoff_enum(&self, name: &str) {
+        self.require_view().tieoff_enum(name);
     }
 
     /// Selects a direct struct member from this port's layout.

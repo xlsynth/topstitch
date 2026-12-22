@@ -77,6 +77,16 @@ impl Shape {
         }
     }
 
+    /// Looks up a member of a single enum. An array must be indexed first.
+    pub(super) fn enum_member(&self, parent: &str, name: &str) -> &EnumValue {
+        let Kind::Enum(members) = &self.kind else {
+            panic!("{parent} must be a single enum to tie off by name");
+        };
+        members
+            .get(name)
+            .unwrap_or_else(|| panic!("No enum member {name} in {parent}"))
+    }
+
     /// Packs fields in declaration order, with the last field at bit zero.
     pub(crate) fn structure(fields: impl IntoIterator<Item = (Arc<str>, Arc<Self>)>) -> Arc<Self> {
         let mut width = 0usize;

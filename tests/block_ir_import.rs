@@ -264,3 +264,21 @@ block Root() { instantiation branch(block=Branch, kind=block) }";
             .is_none()
     );
 }
+
+#[test]
+fn reports_a_port_and_instance_name_collision_when_importing_hierarchy() {
+    let ir = "package example
+block Child() {}
+top block Top(flag: bits[1]) {
+  instantiation flag(block=Child, kind=block)
+  flag: bits[1] = input_port(name=flag, id=1)
+}";
+    assert!(ModDef::from_block_ir("Top", ir).is_ok());
+    let library = BlockIrLibrary::from_config(&BlockIrParserConfig {
+        ir,
+        include_hierarchy: true,
+    })
+    .unwrap();
+    let error = library.module("Top").err().unwrap();
+    assert!(error.to_string().contains("Top.flag"));
+}

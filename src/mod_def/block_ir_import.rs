@@ -158,6 +158,12 @@ impl BlockIrLibrary {
             if inst.kind == InstantiationKind::Extern {
                 continue;
             }
+            ensure!(
+                !parent.has_port(&inst.name),
+                "XLS instance '{}.{}' conflicts with a port of the same name",
+                block.name,
+                inst.name
+            );
             let child = if let Some(definition) = definitions.get(&inst.block) {
                 definition
             } else {

@@ -441,8 +441,8 @@ impl Port {
     /// ```
     pub fn packed_view(&self) -> Option<PackedView> {
         Some(PackedView {
-            slice: self.to_port_slice(),
             shape: self.decl_for_copy().shape?,
+            slice: self.to_port_slice(),
         })
     }
 

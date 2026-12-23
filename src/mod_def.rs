@@ -17,7 +17,7 @@ mod block_ir_import;
 pub use block_ir_import::{BlockIrExternCall, BlockIrLibrary, BlockIrParserConfig};
 mod core;
 pub use core::ModDefCore;
-use core::ModuleOrigin;
+pub(crate) use core::ModuleIdentity;
 
 mod dtypes;
 pub use dtypes::{
@@ -33,6 +33,7 @@ mod intf;
 pub(crate) mod net_names;
 mod parameterize;
 mod placement;
+pub(crate) use parameterize::ImportContext;
 pub use parameterize::ParameterValue;
 pub use parameterize::{ParameterSpec, ParameterType};
 pub use placement::CalculatedPlacement;
@@ -113,7 +114,7 @@ impl ModDef {
                 interfaces: IndexMap::new(),
                 instances: IndexMap::new(),
                 usage: Default::default(),
-                origin: ModuleOrigin::Generated,
+                identity: ModuleIdentity::Native,
                 parameters: IndexMap::new(),
                 mod_inst_connections: IndexMap::new(),
                 mod_def_connections: IndexMap::new(),
@@ -138,8 +139,9 @@ impl ModDef {
         }
     }
 
+    /// Imported modules and built-in delays have a fixed external interface.
     fn frozen(&self) -> bool {
-        !matches!(self.core.read().origin, ModuleOrigin::Generated)
+        !matches!(self.core.read().identity, ModuleIdentity::Native)
     }
 
     /// Returns the name of this module definition.

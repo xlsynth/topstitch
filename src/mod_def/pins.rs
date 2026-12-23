@@ -311,7 +311,7 @@ impl ModDef {
             interfaces: IndexMap::new(),
             instances: IndexMap::new(),
             usage: Default::default(),
-            origin: super::ModuleOrigin::Generated,
+            identity: super::ModuleIdentity::Native,
             parameters: IndexMap::new(),
             mod_inst_connections: IndexMap::new(),
             mod_def_connections: IndexMap::new(),

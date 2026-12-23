@@ -25,13 +25,16 @@ pub(crate) struct PlacementNode {
 type PhysicalPinMap = IndexMap<String, Vec<Option<PhysicalPin>>>;
 type MaxDistanceMap = IndexMap<String, Vec<Option<i64>>>;
 
-/// How the module interface was obtained. Imported interfaces are frozen.
-#[derive(Clone)]
-pub(super) enum ModuleOrigin {
-    Generated,
-    Verilog(Arc<ImportContext>),
+/// How references to the same module name are matched, independently of usage.
+pub(crate) enum ModuleIdentity {
+    Native,
+    Imported(Arc<ImportContext>),
+    /// Identifies one BlockIrLibrary without retaining its parsed package.
     #[cfg(feature = "block-ir")]
-    BlockIr,
+    BlockIr(Arc<()>),
+    /// PipelineConfig builds independent models of the same external br_delay_nr.
+    /// Remove this case once pipelines use the general primitive mapping infrastructure.
+    BuiltinDelay,
 }
 
 /// Data structure representing a module definition.
@@ -45,7 +48,7 @@ pub struct ModDefCore {
     pub(crate) interfaces: IndexMap<String, IndexMap<String, (String, usize, usize)>>,
     pub(crate) instances: IndexMap<String, Arc<RwLock<ModDefCore>>>,
     pub(crate) usage: Usage,
-    pub(super) origin: ModuleOrigin,
+    pub(crate) identity: ModuleIdentity,
     /// Parameter overrides applied to this module definition (by name)
     pub(crate) parameters: IndexMap<String, crate::mod_def::ParameterSpec>,
     pub(crate) mod_inst_connections:

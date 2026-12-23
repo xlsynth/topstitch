@@ -3,13 +3,14 @@
 use anyhow::{Context, Result, bail, ensure};
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use xlsynth_pir::ir::{
     Block, BlockPort, InstantiationKind, NodePayload, NodeRef, Package, PackageMember, Type,
 };
 use xlsynth_pir::ir_parser::Parser;
 
 use super::net_names::check_identifier;
-use super::{ModDef, ModuleOrigin};
+use super::{ModDef, ModuleIdentity};
 use crate::{IO, Usage};
 
 /// Options for importing modules from an XLS Block IR package.
@@ -35,6 +36,7 @@ pub struct BlockIrExternCall<'a> {
 /// One verified XLS package shared by module and hierarchy queries.
 pub struct BlockIrLibrary {
     package: Package,
+    identity: Arc<()>,
     blocks: IndexMap<String, usize>,
     include_hierarchy: bool,
 }
@@ -56,6 +58,7 @@ impl BlockIrLibrary {
             .collect();
         Ok(Self {
             package,
+            identity: Arc::new(()),
             blocks,
             include_hierarchy: config.include_hierarchy,
         })
@@ -76,6 +79,8 @@ impl BlockIrLibrary {
 
     /// Imports the named block's interface and optional instance hierarchy.
     ///
+    /// Each lookup returns a fresh module. Lookups of the same block from this
+    /// library share a definition identity with the results of [`Self::modules`].
     /// Nested definitions contain names only, like SV hierarchy import.
     /// Use [`Self::extern_calls`] to inspect references to foreign functions.
     pub fn module(&self, name: &str) -> Result<ModDef> {
@@ -130,8 +135,15 @@ impl BlockIrLibrary {
         if self.include_hierarchy {
             self.populate_hierarchy(&module, block, definitions)?;
         }
-        freeze_import(&module);
+        self.freeze_import(&module);
         Ok(module)
+    }
+
+    /// Marks a definition as an external module from this library.
+    fn freeze_import(&self, module: &ModDef) {
+        let mut core = module.core.write();
+        core.identity = ModuleIdentity::BlockIr(self.identity.clone());
+        core.usage = Usage::EmitNothingAndStop;
     }
 
     /// Looks up a block by its package member index.
@@ -170,7 +182,7 @@ impl BlockIrLibrary {
             } else {
                 let definition = ModDef::new(&inst.block);
                 self.populate_hierarchy(&definition, self.block(&inst.block)?, definitions)?;
-                freeze_import(&definition);
+                self.freeze_import(&definition);
                 definitions.entry(inst.block.clone()).or_insert(definition)
             };
             parent.instantiate(child, Some(&inst.name), None);
@@ -228,6 +240,9 @@ impl ModDef {
     /// A clock becomes a one-bit input. Data ports must be nonempty bit vectors
     /// without an SV type override. Ports retain their declaration order.
     ///
+    /// Each call creates a separate import. To instantiate the same block more than
+    /// once, reuse the returned module or look it up in one [`BlockIrLibrary`].
+    ///
     /// Requires the `block-ir` Cargo feature.
     pub fn from_block_ir(name: &str, ir: &str) -> Result<Self> {
         BlockIrLibrary::from_ir(ir)?.module(name)
@@ -254,13 +269,6 @@ impl ModDef {
 
         Ok(module)
     }
-}
-
-/// Marks a definition as an externally supplied, immutable module.
-fn freeze_import(module: &ModDef) {
-    let mut core = module.core.write();
-    core.origin = ModuleOrigin::BlockIr;
-    core.usage = Usage::EmitNothingAndStop;
 }
 
 /// Returns the vector width that can be wired directly in the SV wrapper.

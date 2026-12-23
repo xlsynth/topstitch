@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
+use crate::mod_def::ImportContext;
 use crate::{ModDef, Package, PackageView, ParserConfig};
 use slang_rs::{Compilation, Error, LookupError};
 
@@ -26,6 +28,7 @@ use slang_rs::{Compilation, Error, LookupError};
 pub struct VerilogLibrary<'a> {
     compilation: Compilation,
     config: ParserConfig<'a>,
+    import: OnceLock<Arc<ImportContext>>,
 }
 
 impl<'a> VerilogLibrary<'a> {
@@ -34,6 +37,7 @@ impl<'a> VerilogLibrary<'a> {
         Ok(Self {
             compilation: config.compile()?,
             config: *config,
+            import: OnceLock::new(),
         })
     }
 
@@ -44,16 +48,35 @@ impl<'a> VerilogLibrary<'a> {
 
     /// Import one elaborated top and its optional hierarchy.
     ///
+    /// Each lookup returns a fresh module with independent settings. Port-only
+    /// imports from this library share a module identity and parameterization
+    /// cache with the corresponding results of [`Self::modules`].
+    ///
     /// Panics if the module contains ports that TopStitch cannot represent
     /// and `skip_unsupported` is disabled.
     pub fn module(&self, name: &str) -> Result<ModDef, LookupError> {
-        ModDef::from_compilation(name, &self.config, &self.compilation)
+        ModDef::from_compilation(
+            name,
+            &self.compilation,
+            self.import_context(),
+            self.config.include_hierarchy,
+        )
     }
 
     /// Import every elaborated top and its optional hierarchy. The same
     /// unsupported-port policy applies as for [`Self::module`].
     pub fn modules(&self) -> Result<Vec<ModDef>, Error> {
-        ModDef::all_from_compilation(&self.config, &self.compilation)
+        ModDef::all_from_compilation(
+            &self.compilation,
+            self.import_context(),
+            self.config.include_hierarchy,
+        )
+    }
+
+    /// Retain the parser inputs only when importing modules.
+    fn import_context(&self) -> &Arc<ImportContext> {
+        self.import
+            .get_or_init(|| Arc::new(ImportContext::new(self.config.to_owned_config())))
     }
 
     /// List user packages without extracting constants or types.

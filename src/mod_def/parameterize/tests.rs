@@ -2,16 +2,16 @@
 
 use std::sync::{Arc, Barrier};
 
-use super::ImportContext;
+use super::{ImportContext, ModuleIdentity};
 use crate::test_utils::module_from_sources;
 use crate::{EmitOptions, ModDef, ParameterValue, ParserConfig, Source, Usage, VerilogLibrary};
 
 fn context(module: &ModDef) -> Arc<ImportContext> {
     let core = module.core.read();
-    let crate::mod_def::ModuleOrigin::Verilog(context) = &core.origin else {
-        panic!("expected an imported Verilog module");
+    let ModuleIdentity::Imported(import) = &core.identity else {
+        panic!("expected an imported module");
     };
-    context.clone()
+    import.clone()
 }
 
 // Reusing earlier parameter values must return a fresh module unaffected by changes

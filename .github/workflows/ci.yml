@@ -98,3 +98,19 @@ jobs:
         run: |
           cargo test --locked --release --test def_export_performance -- --nocapture 2>&1 |
             sed '/ DEF export took /s/^/::notice::/'
+
+  # Remove this job once the main branch ruleset replaces this required check
+  # with the stable and nightly checks.
+  required-build-and-test:
+    name: build-and-test (ubuntu-24.04)
+    needs: [lint-check, build-and-test]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require lint and all test suites to pass
+        env:
+          LINT_RESULT: ${{ needs.lint-check.result }}
+          BUILD_RESULT: ${{ needs.build-and-test.result }}
+        run: |
+          echo "lint-check=$LINT_RESULT build-and-test=$BUILD_RESULT"
+          [[ "$LINT_RESULT" == success && "$BUILD_RESULT" == success ]]

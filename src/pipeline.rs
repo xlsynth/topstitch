@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{IO, ModDef, ParameterType, Usage, mod_def::ParameterSpec};
+use crate::mod_def::{ModuleIdentity, ParameterSpec};
+use crate::{IO, ModDef, ParameterType, Usage};
 use indexmap::IndexMap;
 use num_bigint::BigInt;
 
@@ -44,6 +45,8 @@ impl PipelineConfig {
         }
     }
 
+    /// Builds the same fixed-interface delay used by pipelined connections.
+    /// Use this for manual instances alongside [`Port::connect_pipeline`](crate::Port::connect_pipeline).
     pub fn to_mod_def(&self, width: usize) -> ModDef {
         let mod_def = ModDef::new("br_delay_nr");
         mod_def.add_port("clk", IO::Input(1));
@@ -67,9 +70,12 @@ impl PipelineConfig {
             },
         );
 
-        mod_def.core.write().parameters = parameters;
-
-        mod_def.set_usage(Usage::EmitNothingAndStop);
+        {
+            let mut core = mod_def.core.write();
+            core.parameters = parameters;
+            core.identity = ModuleIdentity::BuiltinDelay;
+            core.usage = Usage::EmitNothingAndStop;
+        }
 
         mod_def
     }

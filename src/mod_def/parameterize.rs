@@ -5,6 +5,7 @@ use num_bigint::{BigInt, BigUint, Sign};
 use parking_lot::RwLock;
 use std::collections::HashMap;
 
+use super::ModuleIdentity;
 use super::parser::{import_ports, parser_param_to_param};
 use super::parser_cfg::ParserConfigOwned;
 use crate::port::PortDecl;
@@ -69,7 +70,8 @@ pub enum ParameterSpec {
 }
 
 impl ParameterSpec {
-    fn value(&self) -> ParameterValue {
+    /// Returns the override value used to identify an elaboration.
+    pub(super) fn value(&self) -> ParameterValue {
         match self {
             Self::Integer { value, .. } => ParameterValue::Integer(value.clone()),
             Self::String(value) => ParameterValue::String(value.clone()),
@@ -117,9 +119,9 @@ impl ModDef {
     /// overrides only `B=56` and `C=78`. `A` is not explicitly overridden, so it
     /// uses its default of `12`.
     ///
-    /// The original import and its variants share a cache of parsed interfaces.
-    /// Source files must remain unchanged while using that import; import again
-    /// to pick up edits. Separate imports have separate caches.
+    /// Modules from one [`VerilogLibrary`](crate::VerilogLibrary) and their
+    /// variants share a cache of parsed interfaces. Keep source files unchanged
+    /// while using that library or its modules. Compile a new library to pick up edits.
     ///
     /// Parameter values can be integers or strings. String values must contain
     /// only printable ASCII characters, including spaces, and cannot contain
@@ -132,12 +134,12 @@ impl ModDef {
         parameters: &[(&str, T)],
     ) -> ModDef {
         let core = self.core.read();
-        let import = core.verilog_import.as_deref().unwrap_or_else(|| {
+        let ModuleIdentity::Imported(import) = &core.identity else {
             panic!(
                 "Error parameterizing {}: can only parameterize a module defined in external Verilog sources.",
                 core.name
             );
-        });
+        };
 
         // TODO(sherbst) 2026-10-13: Decide how parameterize() should handle overrides
         // in ParserConfig.parameters from the initial import, or disallow them.
@@ -260,7 +262,7 @@ impl ModDef {
             let mut new_core = mod_def.core.write();
             new_core.ports = entry.ports;
             new_core.usage = Usage::EmitNothingAndStop;
-            new_core.verilog_import = core.verilog_import.clone();
+            new_core.identity = ModuleIdentity::Imported(import.clone());
             new_core.parameters = final_parameter_specs;
         }
         mod_def

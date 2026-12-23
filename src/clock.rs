@@ -107,7 +107,7 @@ pub enum ClockRole {
     ClockPin,
     /// Data associated with this local pin or named external domain.
     TimedBy(Clock),
-    /// An independent asynchronous scalar signal.
+    /// Each bit is asynchronous to every other signal, including the other bits in this run.
     Async,
     /// Explicitly excluded from timing defaults.
     Unclocked,
@@ -476,13 +476,9 @@ impl PortSlice {
         self.assign_clock_role(Declaration::TimedBy(bit))
     }
 
-    /// Marks one independently asynchronous bit, overriding any inherited clock.
+    /// Marks each bit of this slice as independently asynchronous, overriding inherited clocks.
+    /// A conflicting explicit role on any bit rejects the entire assignment.
     pub fn set_async(&self) -> Result<(), String> {
-        if self.width() != 1 {
-            return Err(format!(
-                "An independent asynchronous signal must be one bit: {self:?}"
-            ));
-        }
         self.assign_clock_role(Declaration::Async)
     }
 
@@ -589,7 +585,8 @@ impl Port {
         self.to_port_slice().clear_clock_association()
     }
 
-    /// Marks a scalar port as independently asynchronous.
+    /// Marks each bit of this port as independently asynchronous.
+    /// A conflicting explicit role on any bit rejects the entire assignment.
     pub fn set_async(&self) -> Result<(), String> {
         self.to_port_slice().set_async()
     }

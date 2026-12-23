@@ -228,7 +228,6 @@ fn inventories_and_resolves_local_and_external_domains() {
         .set_default_clock(&remote)
         .unwrap();
     ready.set_async().unwrap();
-    assert!(input.set_async().is_err());
     assert_eq!(
         m.declare_external_clock("remote").unwrap(),
         m.get_external_clock("remote").unwrap()
@@ -253,6 +252,45 @@ fn inventories_and_resolves_local_and_external_domains() {
             .role,
         ClockRole::TimedBy((&copy.get_external_clock("remote").unwrap()).into())
     );
+}
+
+#[test]
+fn async_ranges_are_equivalent_to_independent_bit_assignments() {
+    let module = ModDef::new("receiver");
+    let flags = module.add_port("flags", IO::Input(5));
+    let clk = module
+        .add_port("clk", IO::Input(1))
+        .declare_clock()
+        .unwrap();
+    module.set_default_clock(&clk).unwrap();
+
+    flags.slice(3, 1).set_async().unwrap();
+    let slice = module.clock_associations().unwrap();
+    flags.clear_clock_association().unwrap();
+    for bit in 1..=3 {
+        flags.bit(bit).set_async().unwrap();
+    }
+    let bits = module.clock_associations().unwrap();
+    assert_eq!(slice.for_port(&flags), bits.for_port(&flags));
+
+    flags.set_async().unwrap();
+    let all = module.clock_associations().unwrap();
+    let runs = all.for_port(&flags);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].slice, flags.to_port_slice());
+    assert_eq!(runs[0].role, ClockRole::Async);
+}
+
+#[test]
+fn async_range_conflict_leaves_every_bit_unchanged() {
+    let module = ModDef::new("receiver");
+    let flags = module.add_port("flags", IO::Input(5));
+    flags.bit(2).set_unclocked().unwrap();
+    let before = module.clock_associations().unwrap();
+    let error = flags.slice(3, 1).set_async().unwrap_err();
+    assert!(error.contains("receiver.flags[2:2]"), "{error}");
+    let after = module.clock_associations().unwrap();
+    assert_eq!(before.for_port(&flags), after.for_port(&flags));
 }
 
 #[test]

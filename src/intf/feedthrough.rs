@@ -14,6 +14,11 @@ impl Intf {
         self.feedthrough_generic(mod_def_or_mod_inst, flipped, original, None)
     }
 
+    /// Creates two interfaces in the target module and connects each pair of
+    /// matching functions through its own pipeline. Returns `(flipped, original)`:
+    /// `flipped` reverses this interface's port directions and `original` preserves them.
+    /// `pipeline.name` prefixes each function's instance name, so `align` and
+    /// `data` produce `align_data`. Use `None` for automatic naming.
     pub fn feedthrough_pipeline(
         &self,
         mod_def_or_mod_inst: &impl ConvertibleToModDef,

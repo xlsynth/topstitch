@@ -66,6 +66,166 @@ fn every_clock_and_reset_form_registers_the_selected_data() {
 }
 
 #[test]
+fn registers_use_the_selected_bits_clock_unless_overridden() {
+    let top = ModDef::new("Clocks");
+    let core = top.add_port("core", IO::Input(1)).declare_clock().unwrap();
+    let io = top
+        .add_port("io_clk", IO::Input(1))
+        .declare_clock()
+        .unwrap();
+    let data = top.add_port("data", IO::Input(8));
+    let reset = top.add_port("reset", IO::Input(1));
+    top.def_intf("bus", [("payload".into(), ("data".into(), 7, 2))].into())
+        .set_default_clock(&io)
+        .unwrap();
+    data.slice(5, 4).set_clock(&core).unwrap();
+    data.bit(6).set_clock(&io).unwrap();
+
+    // The two bits have different declaration origins but the same physical clock.
+    let high = data.slice(7, 6);
+    let q = high.flop();
+    top.set_default_clock(&core).unwrap();
+    for (i, (result, expected)) in [
+        (q, &io),
+        (high.delay(2), &io),
+        (high.flop_with(Reset::sync_high(&reset, 0)), &io),
+        (data.slice(5, 4).flop(), &core),
+        (
+            data.slice(3, 2).delay_with(2, Reset::sync_low(&reset, 0)),
+            &io,
+        ),
+        (data.slice(1, 0).flop(), &core),
+        (high.flop_with(&core), &core),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let clock = result.get_mod_inst().unwrap().get_port("clk");
+        assert_eq!(clock.get_connections()[0].other, *expected.slice());
+        top.add_port(format!("q{i}"), IO::Output(2))
+            .connect(&result);
+    }
+    let sv = top.emit(Default::default());
+    assert_eq!(sv.matches("posedge io_clk").count(), 4, "{sv}");
+    assert_eq!(sv.matches("posedge core").count(), 3, "{sv}");
+}
+
+#[test]
+fn implicit_registers_require_one_physical_clock_for_all_selected_bits() {
+    let top = ModDef::new("Ambiguous");
+    let clocks = top.add_port("clk", IO::Input(2));
+    let core = clocks.bit(0).declare_clock().unwrap();
+    let io = clocks.bit(1).declare_clock().unwrap();
+    let data = top.add_port("data", IO::Input(5));
+    top.set_default_clock(&core).unwrap();
+    data.bit(1).set_clock(&io).unwrap();
+    data.bit(2).set_async().unwrap();
+    data.bit(3).set_unclocked().unwrap();
+    data.bit(4)
+        .set_clock(&top.declare_external_clock("peer").unwrap())
+        .unwrap();
+    for slice in [
+        data.slice(1, 0),
+        data.bit(2),
+        data.bit(3),
+        data.bit(4),
+        clocks.bit(0),
+    ] {
+        assert!(catch_unwind(AssertUnwindSafe(|| slice.flop())).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| slice.delay(2))).is_err());
+    }
+    assert!(top.get_instances().is_empty());
+    assert!(data.get_connections().is_empty());
+    assert_eq!(data.delay(0), data);
+    let q = data.flop_with(&io);
+    assert_eq!(
+        q.get_mod_inst().unwrap().get_port("clk").get_connections()[0].other,
+        clocks.bit(1)
+    );
+}
+
+#[test]
+fn only_clock_conflicts_on_the_selected_bits_block_inference() {
+    let top = ModDef::new("Overlap");
+    let clocks = top.add_port("clk", IO::Input(2));
+    let data = top.add_port("data", IO::Input(6));
+    for (i, msb, lsb) in [(0, 3, 0), (1, 5, 2)] {
+        let clk = clocks.bit(i).declare_clock().unwrap();
+        top.def_intf(
+            format!("bus{i}"),
+            [("d".into(), ("data".into(), msb, lsb))].into(),
+        )
+        .set_default_clock(&clk)
+        .unwrap();
+    }
+    assert!(catch_unwind(AssertUnwindSafe(|| data.slice(3, 2).flop())).is_err());
+    assert!(top.get_instances().is_empty());
+    let q = data.slice(5, 4).flop();
+    assert_eq!(
+        q.get_mod_inst().unwrap().get_port("clk").get_connections()[0].other,
+        clocks.bit(1)
+    );
+    data.slice(3, 2).flop_with(clocks.bit(0));
+}
+
+#[test]
+fn instance_outputs_use_the_clock_source_of_the_selected_occurrence() {
+    let source = ModDef::new("Source");
+    let forwarded = source
+        .add_port("fwd", IO::Output(1))
+        .declare_clock()
+        .unwrap();
+    source
+        .add_port("data", IO::Output(1))
+        .set_clock(&forwarded)
+        .unwrap();
+    let block = ModDef::new("Block");
+    let core = block
+        .add_port("core", IO::Input(1))
+        .declare_clock()
+        .unwrap();
+    block.set_default_clock(&core).unwrap();
+    block.instantiate(&source, Some("src"), None);
+    let top = ModDef::new("Top");
+    let inst = top.instantiate(&block, Some("block"), None);
+    let src = inst.get_instance("src");
+    let first = src.get_port("data").flop();
+    let second = first.delay(2);
+    for output in [first, second] {
+        let register = output.get_mod_inst().unwrap();
+        assert_eq!(register.get_parent().unwrap().name(), "block");
+        assert_eq!(
+            register.get_port("clk").get_connections()[0].other,
+            block.get_instance("src").get_port("fwd").bit(0)
+        );
+    }
+}
+
+#[test]
+fn an_unwired_child_clock_requires_an_explicit_capture_clock() {
+    let child = ModDef::new("Child");
+    let clk = child.add_port("clk", IO::Input(1)).declare_clock().unwrap();
+    child
+        .add_port("data", IO::Output(1))
+        .set_clock(&clk)
+        .unwrap();
+    let top = ModDef::new("Top");
+    let core = top.add_port("core", IO::Input(1)).declare_clock().unwrap();
+    top.set_default_clock(&core).unwrap();
+    let io = top.add_port("io_clk", IO::Input(1));
+    let inst = top.instantiate(&child, Some("child"), None);
+    let data = inst.get_port("data");
+    assert!(catch_unwind(AssertUnwindSafe(|| data.flop())).is_err());
+    assert!(data.get_connections().is_empty());
+    inst.get_port("clk").connect(&io);
+    let q = data.flop();
+    assert_eq!(
+        q.get_mod_inst().unwrap().get_port("clk").get_connections()[0].other,
+        io.bit(0)
+    );
+}
+
+#[test]
 fn asynchronous_reset_events_and_conditions_share_a_signal() {
     let top = ModDef::new("ResetOperands");
     let clk = top.add_port("clk", IO::Input(1));

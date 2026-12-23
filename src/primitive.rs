@@ -17,7 +17,8 @@ use num_bigint::{BigInt, BigUint};
 
 use crate::port::PortDirectionality;
 use crate::{
-    Clock, ClockPin, ConvertibleToPortSlice, IO, ModDef, ModInst, Port, PortSlice, Tieoff,
+    Clock, ClockPin, ClockRole, ConnectedItem, ConvertibleToPortSlice, IO, ModDef, ModInst, Port,
+    PortSlice, Tieoff,
 };
 
 /// Optional output packing the input and each registered stage, from LSB to MSB.
@@ -390,17 +391,20 @@ pub trait LogicPort: ConvertibleToPortSlice {
         indexed_select(self.to_port_slice(), arms, Some(fallback.into()))
     }
 
-    /// Registers this data on the rising edge of its containing module's default clock.
+    /// Registers on the rising edge of the physical clock shared by all selected data bits.
+    /// Unannotated instance outputs, including expressions, use the containing module's default.
+    /// Use [`flop_with`](Self::flop_with) to select an explicit clock when there is no unique source.
     fn flop(&self) -> Port {
         register(self.to_port_slice(), FlopOptions::default(), None)
     }
 
     /// Registers on an explicit clock edge, with a reset, or with a (clock, reset) pair.
+    /// A reset alone uses the same clock as [`flop`](Self::flop).
     fn flop_with(&self, options: impl Into<FlopOptions>) -> Port {
         register(self.to_port_slice(), options.into(), None)
     }
 
-    /// Delays this word by N rising edges of the physical default clock.
+    /// Delays this word by N rising edges of the clock selected by [`flop`](Self::flop).
     /// At zero cycles, [`concat()`] returns the original whole port or an output reading a partial slice.
     /// An inout retains its bidirectional connection when the operand covers the whole port.
     fn delay(&self, cycles: usize) -> Port {
@@ -408,6 +412,7 @@ pub trait LogicPort: ConvertibleToPortSlice {
     }
 
     /// Delays on an explicit clock/reset configuration. Reset applies to every stage.
+    /// A reset alone uses the same clock as [`flop`](Self::flop).
     /// At zero cycles the result is the same wiring as [`delay(0)`](Self::delay).
     fn delay_with(&self, cycles: usize, options: impl Into<FlopOptions>) -> Port {
         let data = self.to_port_slice();
@@ -684,17 +689,19 @@ fn indexed_select<T: Into<LogicInput>>(
 
 /// Resolves the physical clock and connects D, clock and reset in the same scope.
 fn register(data: PortSlice, options: FlopOptions, cycles: Option<usize>) -> Port {
-    let parent = data.get_mod_def();
-    let clock = options
-        .clock
-        .unwrap_or_else(|| match parent.default_clock() {
-            Some(Clock::Pin(pin)) => pin.into(),
-            _ => panic!(
-                "{} needs a physical default clock for {}(); use an explicit clock",
-                parent.get_name(),
-                if cycles.is_some() { "delay" } else { "flop" }
-            ),
+    let clock = options.clock.unwrap_or_else(|| {
+        let source = capture_clock(&data).unwrap_or_else(|reason| {
+            let method = if cycles.is_some() {
+                "delay_with"
+            } else {
+                "flop_with"
+            };
+            panic!(
+                "Cannot infer a clock for {data:?} ({reason}). Pass an explicit clock to {method}()"
+            );
         });
+        source.into()
+    });
     assert_eq!(clock.signal.width(), 1, "flop clock must be one bit");
     assert!(
         clock.signal.port.is_driver(),
@@ -723,6 +730,50 @@ fn register(data: PortSlice, options: FlopOptions, cycles: Option<usize>) -> Por
         None => Primitive::Flop { falling, reset },
     };
     build(kind, width, inputs)
+}
+
+/// Resolve a data clock to a source in the scope where the register will be built.
+fn capture_clock(data: &PortSlice) -> Result<PortSlice, String> {
+    let pin = match data.clock_role()? {
+        ClockRole::TimedBy(Clock::Pin(pin)) => pin,
+        ClockRole::Unspecified => match data.get_mod_def().default_clock() {
+            Some(Clock::Pin(pin)) => return Ok(pin.to_port_slice()),
+            _ => return Err("no physical default clock".into()),
+        },
+        ClockRole::TimedBy(Clock::External(clock)) => {
+            return Err(format!("external clock {} has no local pin", clock.name()));
+        }
+        role => return Err(format!("selected bits are marked {role:?}")),
+    };
+    let Port::ModInst { hierarchy, .. } = &data.port else {
+        return Ok(pin.to_port_slice());
+    };
+
+    // A child can export its clock or receive it from a source in this parent.
+    let clock = pin.slice().as_mod_inst_port_slice(hierarchy.clone());
+    if clock.port.is_driver() {
+        return Ok(clock);
+    }
+    let mut sources = clock
+        .get_connections()
+        .into_iter()
+        .filter_map(|connection| match connection.other {
+            ConnectedItem::PortSlice(source) if source.port.is_driver() => Some(source),
+            _ => None,
+        });
+    let (Some(mut source), None) = (sources.next(), sources.next()) else {
+        return Err(format!(
+            "{clock:?} needs one directly connected clock source"
+        ));
+    };
+    // Direct connections are stored relative to the containing definition.
+    if let Port::ModInst {
+        hierarchy: path, ..
+    } = &mut source.port
+    {
+        path.splice(..0, hierarchy[..hierarchy.len() - 1].iter().cloned());
+    }
+    Ok(source)
 }
 
 impl Primitive {

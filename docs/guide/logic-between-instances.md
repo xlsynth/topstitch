@@ -114,18 +114,20 @@ If each lane has an independent request bit, an index would express a different 
 
 ## Sample on a clock edge
 
-Declare a one-bit clock pin and set it as the owning definition's default, as in the first example. A bare explicit clock selects the rising edge. The reset constructor specifies timing, polarity, and the value loaded into the register.
+`d.flop()` and `d.delay(3)` sample on the rising edge of the clock associated with the selected bits of `d`. An explicit bit assignment takes precedence over an interface default, which takes precedence over the module default. All selected bits must resolve to the same physical clock. To choose the capture clock yourself, pass it to `flop_with` or `delay_with`.
+
+For an instance output, TopStitch uses the clock output on that instance or the source wired directly to its clock input. Connect that input before building the register. An unannotated instance output, including a combinational expression, uses the containing module's default. Clock selection happens when you build the register.
 
 | Hardware | Expression |
 | --- | --- |
-| One register on the default clock | `d.flop()` |
-| Three cycles on the default clock | `d.delay(3)` |
+| One register on the data clock | `d.flop()` |
+| Three cycles on the data clock | `d.delay(3)` |
 | One register on a different clock | `d.flop_with(&io_clk)` |
-| Synchronous reset on the default clock | `d.flop_with(Reset::sync_high(&rst, 0))` |
+| Synchronous reset on the data clock | `d.flop_with(Reset::sync_high(&rst, 0))` |
 | Falling edge and asynchronous active-low reset | `d.flop_with((io_clk.negedge(), Reset::async_low(&rst_n, 0xa5)))` |
 | Three stages with the same clock and reset | `d.delay_with(3, (io_clk.negedge(), Reset::async_low(&rst_n, 0xa5)))` |
 
-A reset applies to every stage of a delay. For repeated uses, bind the pair to a local variable and pass `&options` to each operation. An external clock domain describes timing but has no wire that can drive storage. A flop or positive-depth delay needs a physical one-bit clock source.
+A bare explicit clock selects the rising edge. Supply an explicit clock for mixed clocks, external clocks, asynchronous data, or unclocked bits. The reset constructor specifies timing, polarity, and the value loaded into the register. A reset applies to every stage of a delay. For repeated uses, bind the pair to a local variable and pass `&options` to each operation.
 
 `d.delay(0)` needs no clock and follows the single-part `concat` rule. A whole port keeps its direction. On a partial slice, such as `pads.slice(3, 0).delay(0)` of a wider bus, the result is an output that reads those bits. `d.delay(1)` samples once. Under the default policy, an eight-bit `d.delay(3)` uses one packed shift register. On the first edge the new sample enters stage 0, and on the third it reaches stage 2.
 

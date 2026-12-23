@@ -42,6 +42,7 @@ pub(crate) enum ModuleIdentity {
 pub struct ModDefCore {
     pub(crate) name: String,
     pub(crate) ports: IndexMap<String, PortDecl>,
+    pub(crate) clocks: crate::clock::ClockDeclarations,
     pub(crate) interfaces: IndexMap<String, IndexMap<String, (String, usize, usize)>>,
     pub(crate) instances: IndexMap<String, Arc<RwLock<ModDefCore>>>,
     pub(crate) usage: Usage,

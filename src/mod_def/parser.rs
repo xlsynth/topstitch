@@ -103,7 +103,7 @@ impl ModDef {
             let mut core = mod_def.core.write();
             core.ports = ports;
             core.usage = Usage::EmitNothingAndStop;
-            core.verilog_import = Some(import);
+            core.identity = super::ModuleIdentity::Imported(import);
         }
         mod_def
     }
@@ -136,7 +136,9 @@ impl ModDef {
 
     /// Import a named module from in-memory Verilog, elaborating it as the top
     /// with default parser settings. Use [`VerilogLibrary`] for custom settings
-    /// or to import several modules or packages from one compilation.
+    /// or to import several modules or packages from one compilation. Each
+    /// call creates a separate import. Reuse the returned module to instantiate
+    /// the same definition more than once.
     pub fn from_verilog(name: &str, text: impl Into<SourceText>) -> Result<Self, slang_rs::Error> {
         Self::import_verilog_top(name, &[Source::text(text)])
     }
@@ -144,16 +146,13 @@ impl ModDef {
     /// Import one elaborated module without snapshotting unrelated ports or hierarchy.
     pub(crate) fn from_compilation(
         name: &str,
-        cfg: &ParserConfig,
         compilation: &slang_rs::Compilation,
+        import: &Arc<ImportContext>,
+        include_hierarchy: bool,
     ) -> Result<Self, slang_rs::LookupError> {
         let ports = compilation.ports_for(name)?;
-        let module = Self::mod_def_from_parser_ports(
-            name,
-            ports,
-            Arc::new(ImportContext::new(cfg.to_owned_config())),
-        );
-        if cfg.include_hierarchy {
+        let module = Self::mod_def_from_parser_ports(name, ports, import.clone());
+        if include_hierarchy {
             let stub = module.stub(name);
             let inst = compilation.hierarchy_for(name)?;
             crate::mod_def::hierarchy::populate_hierarchy(&stub, &inst);
@@ -165,18 +164,18 @@ impl ModDef {
 
     /// Import module ports and optional hierarchy from an existing compilation.
     pub(crate) fn all_from_compilation(
-        cfg: &ParserConfig,
         compilation: &slang_rs::Compilation,
+        import: &Arc<ImportContext>,
+        include_hierarchy: bool,
     ) -> Result<Vec<Self>, slang_rs::Error> {
         let parser_ports = compilation.ports()?;
-        let import = Arc::new(ImportContext::new(cfg.to_owned_config()));
 
         let mod_defs: Vec<ModDef> = parser_ports
             .into_iter()
             .map(|(name, ports)| Self::mod_def_from_parser_ports(&name, ports, import.clone()))
             .collect();
 
-        if cfg.include_hierarchy {
+        if include_hierarchy {
             let mut mod_defs_with_hierarchy = Vec::new();
             let hierarchy = compilation.hierarchy()?;
             for mod_def in mod_defs.iter() {

@@ -13,6 +13,7 @@ use crate::{Intf, MetadataKey, MetadataValue, Port, Usage};
 
 mod core;
 pub use core::ModDefCore;
+pub(crate) use core::ModuleIdentity;
 
 mod dtypes;
 pub use dtypes::{
@@ -28,6 +29,7 @@ mod intf;
 pub(crate) mod net_names;
 mod parameterize;
 mod placement;
+pub(crate) use parameterize::ImportContext;
 pub use parameterize::ParameterValue;
 pub use parameterize::{ParameterSpec, ParameterType};
 pub use placement::CalculatedPlacement;
@@ -108,7 +110,7 @@ impl ModDef {
                 interfaces: IndexMap::new(),
                 instances: IndexMap::new(),
                 usage: Default::default(),
-                verilog_import: None,
+                identity: ModuleIdentity::Native,
                 parameters: IndexMap::new(),
                 mod_inst_connections: IndexMap::new(),
                 mod_def_connections: IndexMap::new(),
@@ -133,8 +135,9 @@ impl ModDef {
         }
     }
 
+    /// Imported modules and built-in delays have a fixed external interface.
     fn frozen(&self) -> bool {
-        self.core.read().verilog_import.is_some()
+        !matches!(self.core.read().identity, ModuleIdentity::Native)
     }
 
     /// Returns the name of this module definition.

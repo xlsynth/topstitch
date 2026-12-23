@@ -3,9 +3,10 @@
 use topstitch::*;
 
 #[rstest::rstest]
-#[case::external_first(true)]
-#[case::generated_first(false)]
 #[should_panic(expected = "at Parent.external_u and Parent.generated_u")]
+#[case::external_first(true)]
+#[should_panic(expected = "at Parent.generated_u and Parent.external_u")]
+#[case::generated_first(false)]
 fn rejects_external_and_generated_modules_with_the_same_name(#[case] external_first: bool) {
     let external =
         ModDef::from_verilog("Leaf", "module Leaf(output q); assign q = 0; endmodule").unwrap();
@@ -51,6 +52,26 @@ fn distinct_generated_definitions_conflict_across_hierarchy_branches() {
 }
 
 #[test]
+#[should_panic(
+    expected = "A generated definition of Leaf must use the same ModDef at Top.branch0.u and Top.branch1.u"
+)]
+fn shared_import_does_not_make_independently_wired_bodies_identical() {
+    let sources = [Source::text("module Leaf(output q); endmodule")];
+    let library = VerilogLibrary::from_config(&ParserConfig {
+        sources: &sources,
+        ..Default::default()
+    })
+    .unwrap();
+    let first = library.module("Leaf").unwrap();
+    let second = library.module("Leaf").unwrap();
+    for (leaf, value) in [(&first, 0), (&second, 1)] {
+        leaf.set_usage(Usage::EmitDefinitionAndDescend);
+        leaf.get_port("q").tieoff(value);
+    }
+    emit_leaves(&[&first, &second]);
+}
+
+#[test]
 fn shared_generated_definition_is_emitted_once_across_hierarchy_branches() {
     let leaf = ModDef::new("Leaf");
     leaf.add_port("q", IO::Output(1)).tieoff(1);
@@ -81,186 +102,169 @@ fn shared_generated_definition_is_emitted_once_across_hierarchy_branches() {
 }
 
 #[test]
-fn independent_external_imports_can_share_a_binding() {
-    // The bodies deliberately disagree. TopStitch uses each import for its port
-    // interface and emits both instances by name. The caller supplies the one
-    // Leaf definition that determines the behavior of both instances.
-    let first = ModDef::from_verilog(
-        "Leaf",
-        "module Leaf(input d, output q); assign q = d; endmodule",
-    )
-    .unwrap();
-    let second = ModDef::from_verilog(
-        "Leaf",
-        "module Leaf(output q, input d); assign q = ~d; endmodule",
-    )
-    .unwrap();
-    let sv = emit_leaves(&[&first, &second]);
-    assert_eq!(sv.matches("Leaf u (").count(), 2);
-    assert!(!sv.contains("module Leaf("));
-}
-
-#[test]
-fn packed_and_plain_external_ports_share_a_binding() {
-    let packed = ModDef::from_verilog(
-        "Leaf",
-        "module Leaf(output struct packed { logic [1:0] a; logic [1:0] b; } q); endmodule",
-    )
-    .unwrap();
-    let plain = ModDef::from_verilog("Leaf", "module Leaf(output [3:0] q); endmodule").unwrap();
-    let sv = emit_leaves(&[&packed, &plain]);
-    assert_eq!(sv.matches("Leaf u (").count(), 2);
-}
-
-#[test]
 #[should_panic(
-    expected = "Incompatible external references to Leaf with the same parameter overrides"
+    expected = "Two distinct modules with the same name: Leaf at Top.branch0.u and Top.branch1.u"
 )]
-fn different_enum_input_casts_conflict_for_the_same_binding() {
-    let leaf = |package| {
-        ModDef::from_verilog(
-            "Leaf",
-            format!(
-                "package {package}; typedef enum logic {{Idle, Busy}} mode_t; endpackage
-         module Leaf(input {package}::mode_t mode); endmodule"
-            ),
-        )
-        .unwrap()
-    };
-    emit_leaves(&[&leaf("a"), &leaf("b")]);
-}
-
-#[rstest::rstest]
-#[case::width("output [1:0] q")]
-#[case::direction("input q")]
-#[case::name("output r")]
-#[case::different_case("output Q")]
-#[should_panic(
-    expected = "Incompatible external references to Leaf with the same parameter overrides at Top.branch0.u and Top.branch1.u"
-)]
-fn incompatible_external_references_report_both_paths(#[case] port: &str) {
-    let first = ModDef::from_verilog("Leaf", "module Leaf(output q); endmodule").unwrap();
-    let second = ModDef::from_verilog("Leaf", format!("module Leaf({port}); endmodule")).unwrap();
+fn distinct_native_modules_remain_distinct_when_marked_external() {
+    let first = ModDef::new("Leaf");
+    let second = ModDef::new("Leaf");
+    first.set_usage(Usage::EmitNothingAndStop);
+    second.set_usage(Usage::EmitNothingAndStop);
     emit_leaves(&[&first, &second]);
 }
 
-#[rstest::rstest]
-#[case::signed_int("int", "32'h0000_0008")]
-#[case::narrow_unsigned("logic [15:0]", "16'h0008")]
-fn pipeline_and_import_bind_compatible_overrides(
-    #[case] width_type: &str,
-    #[case] imported_width: &str,
-) {
-    let rtl = format!(
-        "module br_delay_nr #(parameter {width_type} Width=1, parameter int NumStages=1)(
-        input clk, input [Width-1:0] in, output [Width-1:0] out,
-        output [Width*(NumStages+1)-1:0] out_stages
-    ); endmodule"
-    );
-    let pipeline = PipelineConfig {
+#[test]
+#[should_panic(
+    expected = "Two distinct modules with the same name: Leaf at Top.branch0.u and Top.branch1.u"
+)]
+fn independent_imports_conflict_even_with_identical_sources() {
+    let rtl = "module Leaf(output q); endmodule";
+    let first = ModDef::from_verilog("Leaf", rtl).unwrap();
+    let second = ModDef::from_verilog("Leaf", rtl).unwrap();
+    emit_leaves(&[&first, &second]);
+}
+
+#[test]
+#[should_panic(expected = "Two distinct modules with the same name: Leaf")]
+fn different_overrides_do_not_hide_independent_imports() {
+    let rtl = "module Leaf #(parameter W=1)(output [W-1:0] q); endmodule";
+    let first = ModDef::from_verilog("Leaf", rtl).unwrap();
+    let second = ModDef::from_verilog("Leaf", rtl).unwrap();
+    emit_leaves(&[
+        &first.parameterize(&[("W", 4)]),
+        &second.parameterize(&[("W", 8)]),
+    ]);
+}
+
+const DELAY_RTL: &str = "module br_delay_nr #(parameter int Width=1, NumStages=1)(
+    input clk, input [Width-1:0] in, output [Width-1:0] out,
+    output [Width*(NumStages+1)-1:0] out_stages
+); endmodule";
+
+#[test]
+fn manual_delay_with_taps_and_pipelined_connection_share_one_definition() {
+    let top = ModDef::new("Top");
+    let clk = top.add_port("clk", IO::Input(1));
+    let data = top.add_port("data", IO::Input(8));
+    let manual = PipelineConfig {
         depth: 2,
         ..Default::default()
     }
     .to_mod_def(8);
-    let imported = ModDef::from_verilog("br_delay_nr", &rtl)
-        .unwrap()
-        .parameterize(&[("Width", 8), ("NumStages", 2)]);
-    let sv = emit_leaves(&[&pipeline, &imported]);
-    assert!(sv.contains(".Width(32'h0000_0008)"));
-    assert!(sv.contains(&format!(".Width({imported_width})")));
-    assert_eq!(sv.matches(".NumStages(32'h0000_0002)").count(), 2);
-    ModDef::from_verilog("Top", format!("{rtl}\n{sv}")).unwrap();
+    let delay = top.instantiate(&manual, Some("tapped"), None);
+    delay.get_port("clk").connect(&clk);
+    delay.get_port("in").connect(&data);
+    delay.get_port("out").unused();
+    top.add_port("taps", IO::Output(24))
+        .connect(&delay.get_port("out_stages"));
+
+    top.add_port("q", IO::Output(4)).connect_pipeline(
+        &data.slice(3, 0),
+        PipelineConfig {
+            depth: 1,
+            ..Default::default()
+        },
+    );
+
+    let sv = top.emit(Default::default());
+    assert_eq!(sv.matches("br_delay_nr #(").count(), 2);
+    assert!(!sv.contains("module br_delay_nr"));
+    ModDef::from_verilog("Top", format!("{DELAY_RTL}\n{sv}")).unwrap();
+}
+
+#[rstest::rstest]
+#[case::imported(true)]
+#[case::native(false)]
+#[should_panic(
+    expected = "br_delay_nr at Top.branch0.u and Top.branch1.u. Use PipelineConfig::to_mod_def"
+)]
+fn builtin_delay_rejects_a_separate_definition_with_matching_ports(#[case] imported: bool) {
+    let model = PipelineConfig {
+        depth: 2,
+        ..Default::default()
+    }
+    .to_mod_def(8);
+    let other = if imported {
+        ModDef::from_verilog("br_delay_nr", DELAY_RTL)
+            .unwrap()
+            .parameterize(&[("Width", 8), ("NumStages", 2)])
+    } else {
+        let copy = model.stub("br_delay_nr");
+        copy.set_usage(Usage::EmitNothingAndStop);
+        copy
+    };
+    emit_leaves(&[&model, &other]);
 }
 
 #[test]
-fn untyped_parameter_literal_widths_can_change_port_widths() {
-    let leaf = |msb| {
-        let rtl = format!(
-            "module Leaf #(parameter logic [{msb}:0] MODE=0)(output [$bits(MODE)-1:0] q); endmodule"
-        );
-        ModDef::from_verilog("Leaf", rtl)
-            .unwrap()
-            .parameterize(&[("MODE", 1)])
-    };
-    let sv = emit_leaves(&[&leaf(3), &leaf(7)]);
-    assert!(sv.contains(".MODE(4'h1)"));
-    assert!(sv.contains(".MODE(8'h01)"));
-    let rtl =
-        format!("module Leaf #(parameter MODE=0)(output [$bits(MODE)-1:0] q); endmodule\n{sv}");
-    let probe = "module Marker; endmodule
-        module Probe #(parameter W=0);
-            for (genvar i=W; i<=W; i++) begin : width Marker ok(); end
-        endmodule
-        bind Leaf Probe #(.W($bits(q))) probe();";
-    let sources = [Source::text(rtl), Source::text(probe)];
-    let top = VerilogLibrary::from_config(&ParserConfig {
+#[should_panic(expected = "Module br_delay_nr is frozen")]
+fn builtin_delay_has_a_fixed_interface() {
+    PipelineConfig::default()
+        .to_mod_def(8)
+        .add_port("extra", IO::Input(1));
+}
+
+#[test]
+fn library_lookups_and_parameterizations_share_an_identity() {
+    let source = "module Leaf #(parameter W=1, parameter MASK=0)(output [W-1:0] q); endmodule";
+    let sources = [Source::text(source)];
+    let library = VerilogLibrary::from_config(&ParserConfig {
         sources: &sources,
-        tops: &["Top"],
-        include_hierarchy: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let base = library.module("Leaf").unwrap();
+    let byte = base.parameterize(&[("W", 8), ("MASK", 1)]);
+    let wide = library.module("Leaf").unwrap().parameterize(&[("W", 16)]);
+    let separate = library.modules().unwrap()[0].parameterize(&[("MASK", 1), ("W", 8)]);
+    let sv = emit_leaves(&[&base, &byte, &wide, &separate]);
+    assert_eq!(sv.matches("Leaf #(").count(), 3);
+    ModDef::from_verilog("Top", format!("{source}\n{sv}")).unwrap();
+}
+
+#[test]
+#[should_panic(
+    expected = "Incompatible unparameterized references to Leaf at Top.branch1.u and Top.branch2.u"
+)]
+fn parser_overrides_cannot_hide_incompatible_unparameterized_views() {
+    let sources = [Source::text(
+        "module Leaf #(parameter W=1)(output [W-1:0] q); endmodule",
+    )];
+    let base = VerilogLibrary::from_config(&ParserConfig {
+        sources: &sources,
+        parameters: &[("W", "8")],
         ..Default::default()
     })
     .unwrap()
-    .module("Top")
+    .module("Leaf")
     .unwrap();
-    let widths: Vec<_> = top
-        .report_all_instances()
-        .into_iter()
-        .filter_map(|(name, path)| (name == "Marker").then_some(path))
-        .collect();
-    assert_eq!(
-        widths,
-        [
-            "Top.branch0.u.probe.width[4].ok",
-            "Top.branch1.u.probe.width[8].ok"
-        ]
-    );
-}
-
-#[test]
-fn external_parameterizations_match_by_named_overrides() {
-    let source = "module Leaf #(parameter W=1, parameter MASK=0)(output [W-1:0] q); endmodule";
-    let base = ModDef::from_verilog("Leaf", source).unwrap();
-    let byte = base.parameterize(&[("W", 8), ("MASK", 1)]);
-    let wide = base.parameterize(&[("W", 16)]);
-    let separate = ModDef::from_verilog("Leaf", source)
-        .unwrap()
-        .parameterize(&[("MASK", 1), ("W", 8)]);
-    let sv = emit_leaves(&[&byte, &wide, &separate]);
-    assert_eq!(sv.matches("Leaf #(").count(), 3);
-}
-
-#[test]
-#[should_panic(expected = "parameter overrides at Top.branch1.u and Top.branch2.u")]
-fn conflicts_are_checked_for_every_external_parameterization() {
-    let first = ModDef::from_verilog(
-        "Leaf",
-        "module Leaf #(parameter W=1, parameter MASK=0)(output [W-1:0] q); endmodule",
-    )
-    .unwrap();
-    let second = ModDef::from_verilog(
-        "Leaf",
-        "module Leaf #(parameter W=1, parameter MASK=0)(output [W:0] q); endmodule",
-    )
-    .unwrap();
-    emit_leaves(&[
-        &first.parameterize(&[("W", 4)]),
-        &first.parameterize(&[("W", 8), ("MASK", 1)]),
-        &second.parameterize(&[("MASK", 1), ("W", 8)]),
-    ]);
+    // Both instances would emit without overrides, despite the different widths.
+    let default = base.parameterize::<usize>(&[]);
+    assert_eq!(base.get_port("q").io().width(), 8);
+    assert_eq!(default.get_port("q").io().width(), 1);
+    emit_leaves(&[&base.parameterize(&[("W", 4)]), &base, &default]);
 }
 
 #[rstest::rstest]
 #[case::stub_first(true)]
 #[case::stub_last(false)]
 fn emitted_stub_binds_compatible_external_references(#[case] stub_first: bool) {
-    let rtl = "module Leaf(output [7:0] q); endmodule";
-    let external = ModDef::from_verilog("Leaf", rtl).unwrap();
-    let stub = ModDef::from_verilog("Leaf", rtl).unwrap();
+    let sources = [Source::text("module Leaf(output [7:0] q); endmodule")];
+    let library = VerilogLibrary::from_config(&ParserConfig {
+        sources: &sources,
+        ..Default::default()
+    })
+    .unwrap();
+    let external = library.module("Leaf").unwrap();
+    let stub = library.module("Leaf").unwrap();
+    let another_stub = library.modules().unwrap().remove(0);
     stub.set_usage(Usage::EmitStubAndStop);
+    another_stub.set_usage(Usage::EmitStubAndStop);
+    assert_eq!(external.get_usage(), Usage::EmitNothingAndStop);
     let leaves = if stub_first {
-        [&stub, &external]
+        [&stub, &external, &another_stub]
     } else {
-        [&external, &stub]
+        [&external, &stub, &another_stub]
     };
     let sv = emit_leaves(&leaves);
     assert_eq!(sv.matches("module Leaf").count(), 1);
@@ -268,38 +272,43 @@ fn emitted_stub_binds_compatible_external_references(#[case] stub_first: bool) {
 }
 
 #[test]
-#[should_panic(
-    expected = "External reference to Leaf at Top.branch0.u is incompatible with its emitted stub at Top.branch1.u"
-)]
-fn fixed_width_stub_rejects_a_mismatched_port() {
-    let stub = ModDef::new("Leaf");
-    stub.add_port("q", IO::Output(8));
-    stub.set_usage(Usage::EmitStubAndStop);
+#[should_panic(expected = "Two distinct modules with the same name: Leaf")]
+fn native_stub_does_not_supply_an_independent_import() {
     let external = ModDef::from_verilog("Leaf", "module Leaf(output [3:0] q); endmodule").unwrap();
+    let stub = external.stub("Leaf");
+    stub.set_usage(Usage::EmitStubAndStop);
     emit_leaves(&[&external, &stub]);
 }
 
-#[test]
+#[rstest::rstest]
 #[should_panic(
-    expected = "Instance Top.branch0.u overrides parameters on emitted stub Leaf at Top.branch1.u, which declares none"
+    expected = "at Top.branch1.u overrides parameters on emitted stub Leaf at Top.branch0.u"
 )]
-fn external_reference_cannot_override_a_parameter_on_a_port_only_stub() {
-    let stub = ModDef::new("Leaf");
-    stub.add_port("q", IO::Output(1));
-    stub.set_usage(Usage::EmitStubAndStop);
+#[case::stub_first(true)]
+#[should_panic(
+    expected = "at Top.branch0.u overrides parameters on emitted stub Leaf at Top.branch1.u"
+)]
+#[case::stub_last(false)]
+fn external_reference_cannot_override_a_parameter_on_a_port_only_stub(#[case] stub_first: bool) {
     let base = ModDef::from_verilog(
         "Leaf",
         "module Leaf #(parameter MODE=0)(output q); endmodule",
     )
     .unwrap();
-    emit_leaves(&[&base.parameterize(&[("MODE", 1)]), &stub]);
+    let variant = base.parameterize(&[("MODE", 1)]);
+    base.set_usage(Usage::EmitStubAndStop);
+    if stub_first {
+        emit_leaves(&[&base, &variant]);
+    } else {
+        emit_leaves(&[&variant, &base]);
+    }
 }
 
-#[test]
-#[should_panic(
-    expected = "Instance Top.branch0.u overrides parameters on emitted stub Leaf, which declares none"
-)]
-fn instance_of_specialized_stub_cannot_override_undeclared_parameters() {
+#[rstest::rstest]
+#[case::root(true)]
+#[case::nested(false)]
+#[should_panic(expected = "overrides parameters on emitted stub Leaf")]
+fn parameterized_stubs_are_rejected(#[case] root: bool) {
     let base = ModDef::from_verilog(
         "Leaf",
         "module Leaf #(parameter MODE=0)(output q); endmodule",
@@ -307,11 +316,27 @@ fn instance_of_specialized_stub_cannot_override_undeclared_parameters() {
     .unwrap();
     let stub = base.parameterize(&[("MODE", 1)]);
     stub.set_usage(Usage::EmitStubAndStop);
-    emit_leaves(&[&stub]);
+    if root {
+        stub.emit(Default::default());
+    } else {
+        emit_leaves(&[&stub]);
+    }
 }
 
 #[test]
-#[should_panic(expected = "at Top.branch.u and Top")]
+#[should_panic(
+    expected = "Cannot emit a full definition for Leaf at Top.branch0.u with parameter overrides"
+)]
+fn generated_definitions_cannot_accept_parameter_overrides() {
+    let leaf = ModDef::from_verilog("Leaf", "module Leaf #(parameter W=1)(); endmodule")
+        .unwrap()
+        .parameterize(&[("W", 2)]);
+    leaf.set_usage(Usage::EmitDefinitionAndDescend);
+    emit_leaves(&[&leaf]);
+}
+
+#[test]
+#[should_panic(expected = "at Top and Top.branch.u")]
 fn root_definition_conflicts_with_nested_external_reference() {
     let external = ModDef::from_verilog("Top", "module Top(); endmodule").unwrap();
     let inner = external.wrap(Some("Inner"), Some("u"));
@@ -328,27 +353,6 @@ fn external_boundaries_hide_internal_names() {
     let sv = leaf.wrap(Some("Top"), Some("u")).emit(Default::default());
     assert_eq!(sv.matches("module Top;").count(), 1);
     assert!(!sv.contains("hidden"));
-}
-
-#[test]
-#[should_panic(
-    expected = "Incompatible external port names or directions for Leaf at Top.branch0.u and Top.branch1.u"
-)]
-fn different_overrides_still_require_compatible_ports() {
-    let source = ModDef::from_verilog(
-        "Leaf",
-        "module Leaf #(parameter W=1)(output [W-1:0] q); endmodule",
-    )
-    .unwrap();
-    let sink = ModDef::from_verilog(
-        "Leaf",
-        "module Leaf #(parameter W=1)(input [W-1:0] q); endmodule",
-    )
-    .unwrap();
-    emit_leaves(&[
-        &source.parameterize(&[("W", 4)]),
-        &sink.parameterize(&[("W", 8)]),
-    ]);
 }
 
 #[test]

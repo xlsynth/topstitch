@@ -123,9 +123,6 @@ impl ModDef {
         let mut modules = IndexMap::new();
         let mut file = VastFile::new(VastFileType::SystemVerilog);
         self.emit_recursive(&mut modules, &self.get_name(), &mut file, &options);
-        for binding in modules.values() {
-            binding.check_external_references();
-        }
         let emit_result = file.emit();
         let mut leaf_text = Vec::new();
         if !emit_result.is_empty() {
@@ -273,10 +270,6 @@ impl ModDef {
             // Build parameter override expressions, if any
             if !inst.read().parameters.is_empty() {
                 let param_core = inst.read();
-                assert!(
-                    param_core.usage != Usage::EmitStubAndStop,
-                    "Instance {path}.{inst_name} overrides parameters on emitted stub {module_name}, which declares none"
-                );
                 for (param_name, spec) in param_core.parameters.iter() {
                     parameter_port_names.push(param_name.clone());
                     let expr = match spec {

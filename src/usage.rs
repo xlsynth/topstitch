@@ -17,7 +17,8 @@ pub enum Usage {
 
     /// When validating, do not validate the module definition and do not
     /// descend into its instances. When emitting Verilog, emit a stub
-    /// (interface only) and do not descend into its instances.
+    /// (interface only) and do not descend into its instances. Stubs declare
+    /// no parameters, so no instance of this module may override parameters.
     EmitStubAndStop,
 
     /// When validating, do not validate the module definition and do not

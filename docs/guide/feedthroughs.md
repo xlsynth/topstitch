@@ -24,13 +24,13 @@ let bridge = ModDef::new("ClockedBridge");
 bridge.feedthrough_pipeline("west", "east", 6, PipelineConfig {
     clk: "clk".into(),
     depth: 2,
-    inst_name: Some("sample_delay".into()),
+    name: Some("sample_delay".into()),
 });
 let rtl = bridge.emit(EmitOptions::default());
 assert!(rtl.contains("sample_delay ("));
 assert!(rtl.contains(".clk(clk)"));
 ```
 
-Inspect the emitted module for the clock, the delay instance, its width, and its stage count. The generated RTL instantiates `br_delay_nr`. Provide a compatible implementation when simulating or synthesizing it. The [pipeline tests](https://github.com/xlsynth/topstitch/blob/99138be87453717c6868c18fb99f2a1c5f7ee3a3/tests/feedthroughs/pipeline.rs) show the expected instance and parameters.
+Inspect the emitted module for the clock, the delay instance, its width, and its stage count. The generated RTL instantiates `br_delay_nr`. Provide a compatible implementation when simulating or synthesizing it. The [pipeline tests](https://github.com/xlsynth/topstitch/blob/938e9d1419c75962cb06dd15c86bc530ba829195/tests/feedthroughs/pipeline.rs#L450) show the expected instance and parameters.
 
 Choose the latency from the interface contract. For a sampled value, delaying the value and its qualifier together may be enough. For a channel with backpressure, delaying each wire independently changes when the sender sees the receiver's response. If the channel needs storage or flow control, instantiate RTL that implements that behavior and test it with a stalled receiver.

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use num_bigint::BigInt;
+use rstest::rstest;
 use topstitch::*;
 
 #[test]
@@ -19,6 +21,81 @@ module A(
 endmodule
 "
     );
+}
+
+#[test]
+fn tieoff_enum_preserves_signed_bits_and_imported_input_cast() {
+    let sink = ModDef::from_verilog(
+        "Sink",
+        "package p;
+             typedef enum logic signed [139:0] { Negative = -140'sd2 } code_t;
+         endpackage
+         module Sink(input p::code_t code); endmodule",
+    )
+    .unwrap();
+    let top = ModDef::new("Top");
+    let code = top.instantiate(&sink, None, None).get_port("code");
+    code.tieoff_enum("Negative");
+
+    assert_eq!(
+        code.get_connections()[0].other,
+        ConnectedItem::Tieoff(Tieoff {
+            value: (BigInt::from(1) << 140) - 2,
+            width: 140,
+        })
+    );
+    let rtl = top.emit(EmitOptions::default());
+    assert!(rtl.contains(".code(p::code_t'(140'h"), "{rtl}");
+}
+
+#[test]
+fn tieoff_enum_selects_native_array_elements_inside_a_struct() {
+    let mode = PackedLayout::enumeration("Mode", 2, [("Idle", 0), ("Busy", 2)]);
+    let header = PackedLayout::structure(
+        "Header",
+        [
+            ("modes", PackedLayout::array_of(&mode, 2)),
+            ("valid", PackedLayout::bits(1)),
+        ],
+    );
+    let top = ModDef::new("Top");
+    let out = top.add_port("header", header.output());
+    out.field("modes").element(1).tieoff_enum("Busy");
+    out.field("modes").element(0).tieoff_enum("Idle");
+    out.field("valid").tieoff(1);
+
+    let rtl = top.emit(EmitOptions::default());
+    assert!(rtl.contains("assign header = 5'h11;"), "{rtl}");
+}
+
+#[test]
+#[should_panic(expected = "No enum member Busy in mode")]
+fn tieoff_enum_rejects_missing_member() {
+    let mode = PackedLayout::enumeration("Mode", 2, [("Idle", 0)]);
+    let top = ModDef::new("Top");
+    top.add_port("mode", mode.output()).tieoff_enum("Busy");
+}
+
+#[rstest]
+#[case(1)]
+#[case(2)]
+#[should_panic(expected = "must be a single enum")]
+fn tieoff_enum_requires_an_array_index_even_for_one_element(#[case] count: usize) {
+    let mode = PackedLayout::enumeration("Mode", 2, [("Idle", 0)]);
+    let modes = PackedLayout::array_of(&mode, count);
+    let top = ModDef::new("Top");
+    top.add_port("modes", modes.output()).tieoff_enum("Idle");
+}
+
+#[rstest]
+#[case(1, 0)]
+#[case(0, 1)]
+#[should_panic(expected = "contains X or Z bits")]
+fn tieoff_enum_rejects_unknown_bits(#[case] x: u8, #[case] z: u8) {
+    let value = EnumValue::from_bits(2, false, 2u8.into(), x.into(), z.into());
+    let mode = PackedLayout::from_enum_values("Mode", [("Unknown", value)]);
+    let top = ModDef::new("Top");
+    top.add_port("mode", mode.output()).tieoff_enum("Unknown");
 }
 
 #[test]

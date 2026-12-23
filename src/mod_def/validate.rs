@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::net_names::check_identifier;
-use crate::port::PortType;
 use crate::{ModDef, Usage};
 
 impl ModDef {
@@ -23,7 +22,7 @@ impl ModDef {
             check_identifier(&core.name, "module name", &core.name)?;
             for (port, decl) in &core.ports {
                 check_identifier(port, "port name", &core.name)?;
-                if let PortType::EnumInputCast(ty) = &decl.ty {
+                if let Some(ty) = &decl.sv_enum_input_cast {
                     for part in ty.split("::") {
                         check_identifier(part, "port type", &core.name)?;
                     }

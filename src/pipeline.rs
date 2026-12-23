@@ -9,7 +9,11 @@ use num_bigint::BigInt;
 pub struct PipelineConfig {
     pub clk: String,
     pub depth: usize,
-    pub inst_name: Option<String>,
+    /// Exact instance name for a port or port slice, or a prefix for an interface.
+    /// Interface pipelines append the function name, so `align` becomes
+    /// `align_data` for function `data`, even for a one-signal interface.
+    /// Crossovers use the function on the calling interface. `None` uses automatic naming.
+    pub name: Option<String>,
 }
 
 impl Default for PipelineConfig {
@@ -17,12 +21,30 @@ impl Default for PipelineConfig {
         PipelineConfig {
             clk: "clk".to_string(),
             depth: 0,
-            inst_name: None,
+            name: None,
         }
     }
 }
 
 impl PipelineConfig {
+    /// Returns a copy with the given [`name`](Self::name) for a port or prefix for an interface.
+    #[must_use]
+    pub fn named(&self, name: impl Into<String>) -> Self {
+        Self {
+            clk: self.clk.clone(),
+            depth: self.depth,
+            name: Some(name.into()),
+        }
+    }
+
+    /// Expand an interface pipeline prefix for one function.
+    pub(crate) fn for_function(&self, function: &str) -> Self {
+        match &self.name {
+            Some(prefix) => self.named(format!("{prefix}_{function}")),
+            None => self.clone(),
+        }
+    }
+
     /// Builds the same fixed-interface delay used by pipelined connections.
     /// Use this for manual instances alongside [`Port::connect_pipeline`](crate::Port::connect_pipeline).
     pub fn to_mod_def(&self, width: usize) -> ModDef {
@@ -60,12 +82,9 @@ impl PipelineConfig {
 }
 
 impl ModDef {
-    /// Resolve the instance name to use for a pipeline given its configuration.
-    /// Ensures uniqueness within this module definition and against a
-    /// caller-provided set tracking names chosen during the current
-    /// emission.
+    /// Resolve an exact instance name or allocate one that avoids occupied declarations and the clock.
     pub(crate) fn resolve_pipeline_instance_name(&self, pipeline: &PipelineConfig) -> String {
-        if let Some(inst_name) = pipeline.inst_name.as_ref() {
+        if let Some(inst_name) = pipeline.name.as_ref() {
             // Explicit name provided: validate uniqueness
             let core = self.core.read();
             assert!(
@@ -74,13 +93,22 @@ impl ModDef {
                 inst_name,
                 core.name
             );
+            assert!(
+                inst_name != &pipeline.clk,
+                "Name collision in module {}: pipeline instance {inst_name} conflicts with its clock port.",
+                core.name
+            );
             inst_name.clone()
         } else {
             // Otherwise generate a unique name using the module-local counter
             let mut core = self.core.write();
             loop {
                 let name = format!("pipeline_conn_{}", core.pipeline_counter.next().unwrap());
-                if !core.instances.contains_key(&name) {
+                let occupied = core.instances.contains_key(&name)
+                    || core.ports.contains_key(&name)
+                    || core.specified_net_names.contains(&name)
+                    || name == pipeline.clk;
+                if !occupied {
                     break name;
                 }
             }

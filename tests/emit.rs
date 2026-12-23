@@ -721,3 +721,40 @@ fn emits_ordinary_sv_names_top_and_clock() {
     let imported = ModDef::from_verilog("top", rtl).unwrap();
     assert!(imported.has_port("clock"));
 }
+
+#[cfg(feature = "block-ir")]
+mod block_ir {
+    use super::*;
+
+    const IR: &str = include_str!("fixtures/block_ir/increment.block.ir");
+
+    #[test]
+    fn named_and_bulk_imports_from_one_library_share_a_binding() {
+        let library = BlockIrLibrary::from_ir(IR).unwrap();
+        let external = library.module("Increment").unwrap();
+        let stub = library.modules().unwrap().remove(0);
+        stub.set_usage(Usage::EmitStubAndStop);
+        assert_eq!(external.get_usage(), Usage::EmitNothingAndStop);
+
+        let sv = emit_leaves(&[&external, &stub]);
+        assert_eq!(sv.matches("module Increment(").count(), 1);
+        ModDef::from_verilog("Top", sv).unwrap();
+    }
+
+    #[test]
+    #[should_panic(expected = "Two distinct modules with the same name: Increment")]
+    fn independent_imports_conflict_even_with_identical_ir() {
+        let first = ModDef::from_block_ir("Increment", IR).unwrap();
+        let second = ModDef::from_block_ir("Increment", IR).unwrap();
+        emit_leaves(&[&first, &second]);
+    }
+
+    #[test]
+    #[should_panic(expected = "Two distinct modules with the same name: Increment")]
+    fn matching_ports_do_not_unify_verilog_and_block_ir_imports() {
+        let ir = ModDef::from_block_ir("Increment", IR).unwrap();
+        let sv = ModDef::from_verilog("Increment", include_str!("fixtures/block_ir/increment.sv"))
+            .unwrap();
+        emit_leaves(&[&ir, &sv]);
+    }
+}

@@ -29,6 +29,9 @@ type MaxDistanceMap = IndexMap<String, Vec<Option<i64>>>;
 pub(crate) enum ModuleIdentity {
     Native,
     Imported(Arc<ImportContext>),
+    /// Identifies one BlockIrLibrary without retaining its parsed package.
+    #[cfg(feature = "block-ir")]
+    BlockIr(Arc<()>),
     /// PipelineConfig builds independent models of the same external br_delay_nr.
     /// Remove this case once pipelines use the general primitive mapping infrastructure.
     BuiltinDelay,

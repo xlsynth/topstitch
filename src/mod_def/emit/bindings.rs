@@ -77,6 +77,8 @@ impl ModuleUse {
         let previous = self.module.core.read_recursive();
         let same = match (&previous.identity, &core.identity) {
             (ModuleIdentity::Imported(a), ModuleIdentity::Imported(b)) => Arc::ptr_eq(a, b),
+            #[cfg(feature = "block-ir")]
+            (ModuleIdentity::BlockIr(a), ModuleIdentity::BlockIr(b)) => Arc::ptr_eq(a, b),
             (ModuleIdentity::BuiltinDelay, ModuleIdentity::BuiltinDelay) => true,
             // Distinct native definitions and mixed identities never match.
             _ => false,
@@ -87,7 +89,7 @@ impl ModuleUse {
             {
                 "Use PipelineConfig::to_mod_def for manual delays alongside connect_pipeline."
             } else {
-                "Reuse one ModDef or import from the same VerilogLibrary."
+                "Reuse one ModDef or import from the same library."
             };
             panic!(
                 "Two distinct modules with the same name: {} at {} and {path}. {hint}",

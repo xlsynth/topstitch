@@ -11,6 +11,10 @@ use std::sync::Arc;
 
 use crate::{Intf, MetadataKey, MetadataValue, Port, Usage};
 
+#[cfg(feature = "block-ir")]
+mod block_ir_import;
+#[cfg(feature = "block-ir")]
+pub use block_ir_import::{BlockIrExternCall, BlockIrLibrary, BlockIrParserConfig};
 mod core;
 pub use core::ModDefCore;
 pub(crate) use core::ModuleIdentity;

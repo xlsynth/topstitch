@@ -264,6 +264,12 @@ impl ModDef {
         }
     }
 
+    /// Returns the default clock selected for this module boundary.
+    pub fn default_clock(&self) -> Option<Clock> {
+        let clock = self.core.read().clocks.default.clone()?;
+        Some(self.clock_handle(&clock))
+    }
+
     /// Sets the clock for data bits with no explicit assignment or interface default.
     pub fn set_default_clock(&self, clock: impl Into<Clock>) -> Result<(), String> {
         let bit = clock.into().local_to(self)?;
@@ -283,14 +289,29 @@ impl ModDef {
     /// Resolves the current interface mappings and explicit bit ranges without changing them.
     /// Equally specific declarations must agree on every bit where they take effect.
     pub fn clock_associations(&self) -> Result<ClockAssociations, String> {
+        self.resolve_clocks(None)
+    }
+
+    /// Resolve the whole boundary or just the bits needed by a single operation.
+    fn resolve_clocks(&self, selection: Option<&PortSlice>) -> Result<ClockAssociations, String> {
         let core = self.core.read();
         let port = |name: &str| Port::ModDef {
             mod_def_core: Arc::downgrade(&self.core),
             name: name.to_owned(),
         };
-        let mut by_port: BTreeMap<&str, Vec<InterfaceDefault<'_>>> = BTreeMap::new();
+        let mut by_port: IndexMap<&str, Vec<InterfaceDefault<'_>>> = IndexMap::new();
+        if let Some(slice) = selection {
+            by_port.insert(slice.port.name(), Vec::new());
+        } else {
+            by_port.extend(core.ports.keys().map(|name| (name.as_str(), Vec::new())));
+        }
         for (intf, bit) in &core.clocks.interfaces {
             for (name, msb, lsb) in core.interfaces[intf].values() {
+                if let Some(slice) = selection
+                    && (name != slice.port.name() || *msb < slice.lsb || *lsb > slice.msb)
+                {
+                    continue;
+                }
                 if !core
                     .ports
                     .get(name)
@@ -301,7 +322,7 @@ impl ModDef {
                         core.name
                     ));
                 }
-                by_port.entry(name).or_default().push(InterfaceDefault {
+                by_port[name.as_str()].push(InterfaceDefault {
                     range: *lsb..*msb + 1,
                     name: intf,
                     clock: bit,
@@ -309,25 +330,29 @@ impl ModDef {
             }
         }
         let mut ports = IndexMap::new();
-        for (name, decl) in &core.ports {
+        for (name, interfaces) in by_port {
             let explicit = core
                 .clocks
                 .ports
                 .get(name)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let interfaces = by_port
-                .get(name.as_str())
-                .map(Vec::as_slice)
-                .unwrap_or_default();
             // A role can change only at a declaration boundary, even on very wide buses.
-            let mut bounds = vec![0, decl.io.width()];
+            let bits = match selection {
+                Some(slice) => slice.lsb..slice.msb + 1,
+                None => 0..core.ports[name].io.width(),
+            };
+            let mut bounds = vec![bits.start, bits.end];
             for range in explicit
                 .iter()
                 .map(|item| &item.0)
                 .chain(interfaces.iter().map(|item| &item.range))
             {
-                bounds.extend([range.start, range.end]);
+                bounds.extend(
+                    [range.start, range.end]
+                        .into_iter()
+                        .filter(|bit| bits.contains(bit)),
+                );
             }
             bounds.sort_unstable();
             bounds.dedup();
@@ -337,7 +362,7 @@ impl ModDef {
                 let (role, origin) = resolve_role(
                     lsb,
                     explicit,
-                    interfaces,
+                    &interfaces,
                     core.clocks.default.as_ref(),
                     |clock| self.clock_handle(clock),
                 )
@@ -359,7 +384,7 @@ impl ModDef {
                     });
                 }
             }
-            ports.insert(name.clone(), runs);
+            ports.insert(name.to_owned(), runs);
         }
         Ok(ClockAssociations {
             module: self.clone(),
@@ -435,6 +460,18 @@ impl Intf {
 }
 
 impl PortSlice {
+    /// Get the common role of these bits, allowing different declaration origins.
+    pub(crate) fn clock_role(&self) -> Result<ClockRole, String> {
+        let module = self.get_mod_def_where_declared();
+        let associations = module.resolve_clocks(Some(self))?;
+        let mut roles = associations.iter().map(|run| &run.role);
+        let first = roles.next().expect("a port slice is nonempty");
+        if roles.any(|role| role != first) {
+            return Err("selected bits have different timing roles or clocks".into());
+        }
+        Ok(first.clone())
+    }
+
     /// Marks this one-bit slice as a clock and returns its handle. Repeating this is idempotent.
     pub fn declare_clock(&self) -> Result<ClockPin, String> {
         let pin = self.clock_pin()?;
